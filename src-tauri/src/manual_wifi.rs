@@ -393,6 +393,7 @@ pub(crate) struct Original {
     directory: std::path::PathBuf,
     path: std::path::PathBuf,
     watch: bool,
+    sha256: String,
 }
 impl Original {
     pub(crate) fn retain(
@@ -413,6 +414,7 @@ impl Original {
             directory,
             path: std::path::PathBuf::new(),
             watch: false,
+            sha256: String::new(),
         };
         let identity =
             crate::renewal::archive::retain(source, &original.directory).map_err(|_| {
@@ -424,10 +426,15 @@ impl Original {
             crate::error::AppError::Misc("Unable to verify the original IPA".into())
         })?;
         original.watch = identity.has_watch;
+        original.sha256 = identity.sha256;
         Ok(original)
     }
     pub(crate) fn has_watch(&self) -> bool {
         self.watch
+    }
+
+    pub(crate) fn sha256(&self) -> &str {
+        &self.sha256
     }
     pub(crate) fn path(&self) -> std::path::PathBuf {
         self.path.clone()

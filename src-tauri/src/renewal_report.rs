@@ -1,7 +1,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use apple_codesign::ProvisioningProfile;
-use isideload::sideload::bundle::Bundle;
+use isideload::sideload::{bundle::Bundle, sideloader::InstallEvidence};
 use serde::Serialize;
 
 /// Safe to share: no device identifiers, addresses, account names, paths or
@@ -79,6 +79,20 @@ impl RenewalReport {
         });
     }
 
+    pub(crate) fn observe_install(&mut self, event: InstallEvidence<'_>) {
+        match event {
+            InstallEvidence::Signing => self.signing = StepResult::Failed,
+            InstallEvidence::Signed(bundle) => {
+                self.signing = StepResult::Signed;
+                self.record_profiles(bundle);
+            }
+            InstallEvidence::InstallingPhone => self.iphone = StepResult::Failed,
+            InstallEvidence::PhoneInstalled => self.iphone = StepResult::Installed,
+            InstallEvidence::InstallingWatch => self.watch = StepResult::Failed,
+            InstallEvidence::WatchInstalled => self.watch = StepResult::Installed,
+        }
+    }
+
     pub fn record_profiles(&mut self, bundle: &Bundle) {
         self.iphone_profile_expiry = bundle_expiry(bundle);
         self.watch_profile_expiry =
@@ -141,14 +155,19 @@ mod tests {
 
     #[test]
     fn partial_watch_failure_cannot_report_watch_install_success() {
-        let report = RenewalReport {
-            iphone: StepResult::Installed,
-            watch: StepResult::Failed,
-            ..Default::default()
-        };
+        use crate::error::AppError;
+        let mut report = RenewalReport::default();
+        report.observe_install(InstallEvidence::InstallingPhone);
+        assert_eq!(report.iphone, StepResult::Failed);
+        assert_eq!(report.watch, StepResult::NotAttempted);
+        report.observe_install(InstallEvidence::PhoneInstalled);
+        report.observe_install(InstallEvidence::InstallingWatch);
+        report.record_error(AppError::Misc("private device data".into()));
         let json = serde_json::to_value(report).unwrap();
         assert_eq!(json["iphone"], "installed");
         assert_eq!(json["watch"], "failed");
         assert!(json["watchProfileExpiry"].is_null());
+        assert_eq!(json["problem"], "watchFailed");
+        assert!(!json.to_string().contains("private device data"));
     }
 }

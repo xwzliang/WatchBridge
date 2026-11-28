@@ -443,16 +443,31 @@ async fn sideload_with_report(
 
     let special = sideloader
         .get_mut()
-        .install_app_observed(
+        .install_app_recorded(
             &provider,
             app_path.into(),
             false,
             None::<fn(f32) -> std::future::Ready<()>>,
             observer,
+            &mut |event| report.observe_install(event),
         )
         .await?;
 
     Ok(special)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairedInstallReceipt {
+    archive_sha256: String,
+    #[serde(flatten)]
+    report: RenewalReport,
+}
+
+#[derive(serde::Serialize)]
+pub struct PairedInstallOutcome {
+    receipt: PairedInstallReceipt,
+    error: Option<AppError>,
 }
 
 /// WatchBridge accepts companion IPAs only; retain the checked source through installation.
@@ -464,7 +479,7 @@ pub async fn watch_sideload_operation(
     operation: State<'_, crate::wifi_pairing::PairingOperation>,
     app_path: String,
     request_id: Option<String>,
-) -> Result<(), AppError> {
+) -> Result<PairedInstallOutcome, AppError> {
     let reporter = crate::install_progress::Reporter::new(&window, request_id.unwrap_or_default());
     reporter.emit(InstallProgress::stage(InstallStage::Preparing));
     let op = Operation::new("watch_sideload".into(), &window);
@@ -475,17 +490,33 @@ pub async fn watch_sideload_operation(
     op.fail_if_err("validate", require_companion(original.has_watch()))?;
     op.complete("validate")?;
     op.start("install")?;
-    op.fail_if_err("install", Box::pin(sideload_with_report(
+    let mut report = RenewalReport::default();
+    let result = Box::pin(sideload_with_report(
         window.app_handle(),
         device_state,
         sideloader_state,
         original.path().to_string_lossy().into_owned(),
         SideloadRoute::General,
-        &mut RenewalReport::default(),
+        &mut report,
         &|update| reporter.emit(update),
-    )).await)?;
-    op.complete("install")?;
-    Ok(())
+    )).await;
+    report.completed_at = Some(chrono::Utc::now().timestamp());
+    let error = match result {
+        Err(error) => Some(error),
+        Ok(_) if report.iphone == StepResult::Installed && report.watch == StepResult::Installed => None,
+        Ok(_) => Some(AppError::Misc("err.install_pair_incomplete".into())),
+    };
+    if let Some(error) = &error {
+        let _ = op.fail::<()>("install", error.clone());
+        report.record_error(error.clone());
+    } else {
+        let _ = op.complete("install");
+    }
+    let receipt = PairedInstallReceipt { archive_sha256: original.sha256().to_owned(), report };
+    if let Ok(json) = serde_json::to_string(&receipt) {
+        info!(target: "paired_install_receipt", "{json}");
+    }
+    Ok(PairedInstallOutcome { receipt, error })
 }
 
 fn require_companion(has_watch: bool) -> Result<(), AppError> {

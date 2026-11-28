@@ -28,6 +28,16 @@ use plist::Dictionary;
 use rootcause::{option_ext::OptionExt, prelude::*};
 use tracing::{info, warn};
 
+/// Milestones in the signed installation flow. They carry local evidence only.
+pub enum InstallEvidence<'a> {
+    Signing,
+    Signed(&'a Bundle),
+    InstallingPhone,
+    PhoneInstalled,
+    InstallingWatch,
+    WatchInstalled,
+}
+
 pub struct Sideloader {
     team_selection: TeamSelection,
     storage: Box<dyn SideloadingStorage>,
@@ -329,6 +339,31 @@ impl Sideloader {
         F: Fn(f32) -> Fut,
         Fut: Future<Output = ()>,
     {
+        self.install_app_recorded(
+            device_provider,
+            app_path,
+            increased_memory_limit,
+            progress_callback,
+            observer,
+            &mut |_| {},
+        )
+        .await
+    }
+
+    /// Report signing and each device's result while the signed bundle is still local.
+    pub async fn install_app_recorded<F, Fut>(
+        &mut self,
+        device_provider: &impl IdeviceProvider,
+        app_path: PathBuf,
+        increased_memory_limit: bool,
+        progress_callback: Option<F>,
+        observer: &crate::sideload::progress::ProgressObserver<'_>,
+        evidence: &mut (impl FnMut(InstallEvidence<'_>) + Send),
+    ) -> Result<Option<SpecialApp>, Report>
+    where
+        F: Fn(f32) -> Fut,
+        Fut: Future<Output = ()>,
+    {
         use crate::sideload::progress::{InstallProgress, InstallStage};
         observer(InstallProgress::stage(InstallStage::Preparing));
         let device_info = IdeviceInfo::from_device(device_provider).await?;
@@ -368,6 +403,7 @@ impl Sideloader {
 
         drop(provisioning_companion_proxy);
 
+        evidence(InstallEvidence::Signing);
         observer(InstallProgress::stage(InstallStage::Signing));
         let (signed_app_path, special_app) = self
             .sign_app(
@@ -378,41 +414,50 @@ impl Sideloader {
             )
             .await?;
 
-        observer(InstallProgress::stage(InstallStage::PhoneInstall));
-        info!("Transferring App...");
+        let install: Result<(), Report> = async {
+            let signed_bundle = Bundle::new(signed_app_path.clone())?;
+            evidence(InstallEvidence::Signed(&signed_bundle));
+            evidence(InstallEvidence::InstallingPhone);
+            observer(InstallProgress::stage(InstallStage::PhoneInstall));
+            info!("Transferring App...");
 
-        let last_logged_progress = std::sync::Arc::new(std::sync::Mutex::new(0));
-        crate::sideload::install::install_app(device_provider, &signed_app_path, |progress| {
-            observer(InstallProgress::percent(
-                InstallStage::PhoneInstall,
-                progress,
-            ));
-            let mut last_progress = last_logged_progress.lock().unwrap();
-            if progress >= *last_progress + 10 {
-                *last_progress = progress;
-                info!("Installing: {}%", progress);
-            }
-        })
-        .await
-        .context("Failed to install app on device")?;
-
-        let signed_bundle = Bundle::new(signed_app_path.clone())?;
-        let watch_apps = signed_bundle.watch_apps().to_vec();
-
-        if !watch_apps.is_empty() {
-            info!("Installing Apple Watch companion app...");
-            crate::sideload::watch_install::install_watch_apps_observed(
-                device_provider,
-                &watch_apps,
-                &self.machine_name,
-                |progress| {
-                    info!("Installing Apple Watch app: {}%", progress);
-                },
-                observer,
-            )
+            let last_logged_progress = std::sync::Arc::new(std::sync::Mutex::new(0));
+            crate::sideload::install::install_app(device_provider, &signed_app_path, |progress| {
+                observer(InstallProgress::percent(
+                    InstallStage::PhoneInstall,
+                    progress,
+                ));
+                let mut last_progress = last_logged_progress.lock().unwrap();
+                if progress >= *last_progress + 10 {
+                    *last_progress = progress;
+                    info!("Installing: {}%", progress);
+                }
+            })
             .await
-            .context("Failed to install Apple Watch companion app")?;
+            .context("Failed to install app on device")?;
+
+            evidence(InstallEvidence::PhoneInstalled);
+            let watch_apps = signed_bundle.watch_apps();
+
+            if !watch_apps.is_empty() {
+                evidence(InstallEvidence::InstallingWatch);
+                info!("Installing Apple Watch companion app...");
+                crate::sideload::watch_install::install_watch_apps_observed(
+                    device_provider,
+                    watch_apps,
+                    &self.machine_name,
+                    |progress| {
+                        info!("Installing Apple Watch app: {}%", progress);
+                    },
+                    observer,
+                )
+                .await
+                .context("Failed to install Apple Watch companion app")?;
+                evidence(InstallEvidence::WatchInstalled);
+            }
+            Ok(())
         }
+        .await;
 
         if self.delete_app_after_install
             && let Err(e) = isideload_vfs::fs::remove_dir_all(signed_app_path)
@@ -420,7 +465,7 @@ impl Sideloader {
             tracing::warn!("Failed to remove temporary signed app file: {}", e);
         }
 
-        Ok(special_app)
+        install.map(|()| special_app)
     }
 
     /// Get the developer team according to the configured team selection behavior.

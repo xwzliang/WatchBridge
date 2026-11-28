@@ -683,6 +683,8 @@
     "btn_install": "Sign and install",
     "btn_install_busy": "Installing…",
     "note_login": "First sign in with your Apple ID on the left.",
+    "install_receipt": "Installation receipt",
+    "install_receipt_evidence": "Expiry comes from the signed app. Open the installed app on both devices to verify launch.",
     "done_title": "Install flow finished",
     "done_body": "Open the app on the Apple Watch yourself and confirm it runs. A finished install does not prove it launches.",
     "usb_fail_summary": "USB install failed or need a network connection?",
@@ -712,6 +714,7 @@
     "wifi_speed_hint": "We recommend turning on Wi-Fi on your iPhone for faster installation."
   },
   "err": {
+    "install_pair_incomplete": "The installer could not confirm both apps. Open the receipt to check each device.",
     "watch_denied_retry": "The Watch rejected the trust request. Confirm it on the Watch and try again.",
     "watch_locked": "Unlock the iPhone and the Apple Watch, keep the Watch screen on, and try again.",
     "watch_none_paired": "This iPhone has no paired Watch. Pair one in the Watch app on the iPhone first.",

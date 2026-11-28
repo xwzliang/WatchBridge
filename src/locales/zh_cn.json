@@ -376,6 +376,8 @@
     "btn_install": "签名并安装",
     "btn_install_busy": "安装进行中…",
     "note_login": "请先在左侧登录 Apple ID。",
+    "install_receipt": "安装记录",
+    "install_receipt_evidence": "有效期来自签名后的应用。请在两台设备上打开已安装的应用以确认能够启动。",
     "done_title": "安装流程已完成",
     "done_body": "请在 Apple Watch 上手动打开应用，确认能够正常运行。安装完成不代表启动已经验证。",
     "usb_fail_summary": "USB 安装失败或需要网络连接？",
@@ -405,6 +407,7 @@
     "wifi_speed_hint": "建议打开手机 Wi-Fi，以加速安装。"
   },
   "err": {
+    "install_pair_incomplete": "安装程序未能确认两款应用均已安装。请打开安装记录，分别查看两台设备的结果。",
     "watch_denied_retry": "手表拒绝了信任请求。请在手表上确认后重试。",
     "watch_locked": "请解锁 iPhone 和 Apple Watch，保持手表亮屏后重试。",
     "watch_verify_saved_key": "WatchBridge 无法验证手表的配对密钥。请唤醒手表并靠近 iPhone 重试。如持续失败，请移除保存的信任记录，再通过 USB 配对。",

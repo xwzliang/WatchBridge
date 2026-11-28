@@ -14,6 +14,19 @@ A check can fail because the Watch is locked, briefly unavailable, or unable to 
 
 For a foreground paired renewal, select the iPhone's Network entry and open **Settings and logs**. Under **Your apps**, open troubleshooting and enable **Renew a paired app using saved Watch trust**. Choose the original paired IPA. This path checks both device keys before signing, reuses the existing certificate, and reports the phone and Watch installation results separately. Run the first check and renewal while the devices are unlocked and the Watch alarm is idle. Hardware validation is still pending.
 
+## Record the first paired install
+
+The main **Sign and install** flow shows an **Installation receipt** after the
+attempt. The safe result report includes the SHA-256 of the retained original
+IPA, the signed-profile expiry for each app, the result on each device and the
+completion time. A Watch failure preserves an already confirmed iPhone
+install. A missing expiry stays unknown. WatchBridge also writes the receipt
+to its local app log under `paired_install_receipt`.
+
+Record the original results before scheduling renewal, then open both apps
+to check launch. The receipt uses the artifacts sent for install and installer
+results. Later automatic renewals have separate records in the app's details.
+
 ## Set up an app
 
 1. Connect the phone by USB, select it and accept any Trust prompt on the phone.
