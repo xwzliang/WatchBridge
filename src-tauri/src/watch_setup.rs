@@ -15,20 +15,17 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, future::Future, sync::Mutex, time::Duration};
 use tauri::{AppHandle, Manager, State};
 
+#[cfg(target_os = "macos")]
+mod renewal_pairing;
+
 const LOCKDOWN: u16 = 62078;
 const AMFI: &str = "com.apple.amfi.lockdown";
 const SERVICE_TIMEOUT: Duration = Duration::from_secs(10);
 
-// Pairing keys and the Watch identity live in memory only. They are never returned
-// to the webview or logged.
-#[derive(Clone)]
-struct WatchSession {
-    pairing: PairingFile,
-    name: String,
-}
-
+// Pairing keys never leave the backend. macOS can retain an authenticated
+// record in the login Keychain at explicit setup.
 #[derive(Default)]
-pub struct WatchSessions(Mutex<HashMap<(String, String), WatchSession>>);
+pub struct WatchSessions(Mutex<HashMap<(String, String), PairingFile>>);
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +33,7 @@ pub enum Action {
     Check,
     Pair,
     Reveal,
+    ForgetSavedTrust,
 }
 
 #[derive(Serialize)]
@@ -45,6 +43,7 @@ pub struct WatchStatus {
     paired: bool,
     developer_mode: Option<bool>,
     switch_revealed: bool,
+    trust_saved: bool,
 }
 
 fn fail(message: &str) -> AppError {
@@ -246,6 +245,7 @@ pub async fn prepare_watch(
     sessions: State<'_, WatchSessions>,
     operation: State<'_, crate::wifi_pairing::PairingOperation>,
     action: Action,
+    save_trust: Option<bool>,
 ) -> Result<WatchStatus, AppError> {
     let _selection = operation
         .try_lock()
@@ -276,13 +276,38 @@ pub async fn prepare_watch(
     let watch_id = single_watch(&registry)?.to_owned();
     drop(proxy);
     let cache_key = (selected.udid, watch_id.clone());
-    let cached = sessions.0.lock().unwrap().get(&cache_key).cloned();
+    let save_trust = action == Action::Pair && save_trust.unwrap_or(false);
+    if action == Action::ForgetSavedTrust {
+        #[cfg(target_os = "macos")]
+        renewal_pairing::forget(&cache_key.0, &watch_id)?;
+        sessions.0.lock().unwrap().remove(&cache_key);
+        return Ok(WatchStatus {
+            name: "Apple Watch".into(),
+            paired: false,
+            developer_mode: None,
+            switch_revealed: false,
+            trust_saved: false,
+        });
+    }
+    let local = sessions.0.lock().unwrap().get(&cache_key).cloned();
+    #[cfg(target_os = "macos")]
+    let saved = match renewal_pairing::load(&cache_key.0, &watch_id) {
+        Ok(saved) => saved,
+        Err(error) if save_trust => return Err(error),
+        // Manual preparation can continue even when the Keychain is locked.
+        Err(_) => None,
+    };
+    #[cfg(not(target_os = "macos"))]
+    let saved: Option<PairingFile> = None;
+    let mut trust_saved = saved.is_some();
+    let cached = saved.or(local);
     if action == Action::Check && cached.is_none() {
         return Ok(WatchStatus {
             name: "Apple Watch".into(),
             paired: false,
             developer_mode: None,
             switch_revealed: false,
+            trust_saved,
         });
     }
     if action == Action::Reveal && cached.is_none() {
@@ -298,16 +323,17 @@ pub async fn prepare_watch(
         if let Some(session) = cached.as_ref() {
             if let Ok(legacy) = step(
                 "err.watch_trust_invalid",
-                lockdown.start_session(&session.pairing),
+                lockdown.start_session(session),
             )
             .await
             {
-                reused = Some((session.pairing.clone(), legacy));
+                reused = Some((session.clone(), legacy));
             }
         }
         let (pairing, legacy) = match reused {
             Some(pair) => pair,
             None => {
+                trust_saved = false;
                 if action != Action::Pair {
                     sessions.0.lock().unwrap().remove(&cache_key);
                     return Err(fail("err.watch_trust_lost"));
@@ -367,13 +393,18 @@ pub async fn prepare_watch(
                 return Err(fail("err.watch_forward_not_watch"));
             }
         }
-        sessions.0.lock().unwrap().insert(
-            cache_key.clone(),
-            WatchSession {
-                pairing: pairing.clone(),
-                name: name.clone(),
-            },
-        );
+        #[cfg(target_os = "macos")]
+        if save_trust {
+            renewal_pairing::save(&cache_key.0, &watch_id, &pairing)?;
+            trust_saved = true;
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = save_trust;
+        sessions
+            .0
+            .lock()
+            .unwrap()
+            .insert(cache_key, pairing.clone());
         let enabled = developer_mode(
             &step(
                 "err.watch_dev_mode_read",
@@ -413,6 +444,7 @@ pub async fn prepare_watch(
             paired: true,
             developer_mode: Some(enabled),
             switch_revealed: revealed,
+            trust_saved,
         })
     }
     .await;

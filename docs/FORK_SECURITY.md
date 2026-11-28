@@ -4,6 +4,8 @@ The fork uses its own application identifier and system Keychain service. When y
 
 On macOS, both interactive sign-in and renewal obtain device authentication headers from the Mac's Apple system framework (AOSKit). The framework call receives no account name or password. The app uses SRP to send password-derived proofs directly to Apple. Its macOS account client accepts only explicitly allowed Apple hosts over verified HTTPS and disables redirects and proxy routing. It uses the local framework even if an earlier settings file named a hosted service. AOSKit is a private framework, so changes to macOS or Apple's servers can prevent sign-in. The Windows and Linux builds still use hosted anisette.
 
+On macOS, the optional Watch trust setting stores the authenticated Watch pairing record in the local login Keychain. Saving it requires foreground USB setup and an identity read from the authenticated Watch. A record is indexed by both device identities and can be cleared with **Forget saved Watch trust** while that iPhone is selected over USB. Watch preparation can reuse it after restarting WatchBridge. Automatic companion renewal still requires the unattended install route.
+
 The Bun lock and Cargo lock update dependencies involved in the desktop TLS path, SRP, IPA packaging and the frontend build. Public registry advisory scans cover known findings in those registries. They do not cover the separately sourced signing dependency or verify a live sign-in.
 
 For a local macOS build, verify the revision, use the locked dependencies and run:

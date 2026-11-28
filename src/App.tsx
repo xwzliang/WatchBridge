@@ -17,7 +17,7 @@ import { usePlatform } from "./PlatformContext";
 import "./App.css";
 import "./WatchBridge.css";
 
-type WatchStatus = { name: string; paired: boolean; developerMode: boolean | null; switchRevealed: boolean };
+type WatchStatus = { name: string; paired: boolean; developerMode: boolean | null; switchRevealed: boolean; trustSaved: boolean };
 type InstallState = "idle" | "validating" | "installing" | "done" | "failed";
 const repo = "https://github.com/AdminZachary/WatchBridge";
 const message = (error: unknown): string => localizeError(error);
@@ -25,6 +25,7 @@ const message = (error: unknown): string => localizeError(error);
 export default function App() {
   const [account, setAccount] = useState<string | null>(null);
   const [device, setDevice] = useState<DeviceInfo | null>(null);
+  const [saveWatchTrust, setSaveWatchTrust] = useState(false);
   const [watch, setWatch] = useState<WatchStatus | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [watchError, setWatchError] = useState("");
@@ -47,11 +48,11 @@ export default function App() {
     setNoKeyring(!(await invoke<boolean>("keyring_available").catch(() => false)));
   }, []);
   useEffect(() => { void checkKeyring(); void getVersion().then(setVersion).catch(() => {}); }, [checkKeyring]);
-  useEffect(() => { setWatch(null); setWatchError(""); if (!inFlight.current) { setInstallState("idle"); setInstallError(""); setProgress(null); } }, [device?.udid, device?.id, device?.connectionType]);
+  useEffect(() => { setWatch(null); setSaveWatchTrust(false); setWatchError(""); if (!inFlight.current) { setInstallState("idle"); setInstallError(""); setProgress(null); } }, [device?.udid, device?.id, device?.connectionType]);
   useEffect(() => () => { activeInstall.current = null; }, []);
   const registerRefresh = useCallback((fn?: () => void) => { refreshDevices.current = fn ?? null; }, []);
 
-  const prepare = async (action: "check" | "pair" | "reveal") => {
+  const prepare = async (action: "check" | "pair" | "reveal" | "forgetSavedTrust") => {
     if (!device || inFlight.current) return;
     inFlight.current = true;
     setBusy(action);
@@ -59,8 +60,9 @@ export default function App() {
     // Discard a stale positive reading before a new device request.
     setWatch(null);
     try {
-      const result = await invoke<WatchStatus>("prepare_watch", { action });
+      const result = await invoke<WatchStatus>("prepare_watch", { action, saveTrust: saveWatchTrust });
       setWatch(result);
+      setSaveWatchTrust(result.trustSaved);
     } catch (error) { setWatchError(message(error)); }
     finally { inFlight.current = false; setBusy(null); }
   };
@@ -111,6 +113,10 @@ export default function App() {
               <button disabled={!usb || !watch?.paired || busy !== null || watch.developerMode === true} onClick={() => void prepare("reveal")}>{busy === "reveal" ? t("wb.btn_reveal_busy") : t("wb.btn_reveal")}</button>
               <button disabled={!usb || busy !== null} onClick={() => void prepare("check")}>{busy === "check" ? t("wb.btn_check_busy") : t("wb.btn_check")}</button>
             </div>
+            {platform === "mac" && usb && <div className="wb-actions">
+              <label><input type="checkbox" checked={saveWatchTrust} disabled={busy !== null || noKeyring} onChange={event => setSaveWatchTrust(event.target.checked)} /> {t("wb.save_watch_trust")}</label>
+              <button disabled={busy !== null} onClick={() => void prepare("forgetSavedTrust")}>{t("wb.forget_watch_trust")}</button>
+            </div>}
             {!usb && <p className="wb-note">{t("wb.note_usb")}</p>}
             {watch && <div className="wb-result" role="status"><strong>{watch.name}</strong><p>{watch.developerMode === true ? t("wb.res_on") : watch.switchRevealed ? t("wb.res_revealed") : watch.paired ? t("wb.res_paired") : t("wb.res_found")}</p></div>}
             {watchError && <p className="wb-error" role="alert">{watchError}</p>}
