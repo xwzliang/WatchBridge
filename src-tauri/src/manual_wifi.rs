@@ -11,6 +11,7 @@ use idevice::{
     provider::IdeviceProvider,
     usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdDevice},
 };
+use isideload::sideload::lockdown_tls::start_pinned_lockdown_session;
 use serde::Serialize;
 use std::{future::Future, pin::Pin, time::Duration};
 use tauri::State;
@@ -122,12 +123,45 @@ fn exact_network(
 
 /// Only daemon Network handles are admitted, including on every later service
 /// socket. This follows the currently validated AFC route without USB fallback.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct NetworkPhone {
     address: UsbmuxdAddr,
     id: u32,
     udid: String,
     pairing: PairingFile,
+    pin_device_key: bool,
+}
+
+impl std::fmt::Debug for NetworkPhone {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Saved iPhone network provider")
+    }
+}
+
+impl NetworkPhone {
+    async fn authenticated_lockdown(&self) -> Result<LockdownClient, IdeviceError> {
+        if self.pin_device_key {
+            // Lockdown has a fixed port. The mux still verifies this exact
+            // network handle before each connection, independent of TLS.
+            let connection = self.connect(62078).await?;
+            return start_pinned_lockdown_session(connection, &self.pairing)
+                .await
+                .map_err(|error| {
+                    if error.iter_reports().any(|cause| {
+                        matches!(
+                            cause.downcast_current_context::<isideload::SideloadError>(),
+                            Some(isideload::SideloadError::IdeviceError(IdeviceError::Timeout))
+                        )
+                    }) {
+                        return IdeviceError::Timeout;
+                    }
+                    IdeviceError::InvalidHostID
+                });
+        }
+        let mut lockdown = LockdownClient::connect(self).await?;
+        lockdown.start_session(&self.pairing).await?;
+        Ok(lockdown)
+    }
 }
 
 impl IdeviceProvider for NetworkPhone {
@@ -161,8 +195,7 @@ impl PhoneIdentity for NetworkPhone {
     ) -> Pin<Box<dyn Future<Output = Result<String, IdeviceError>> + Send>> {
         let provider = self.clone();
         Box::pin(async move {
-            let mut lockdown = LockdownClient::connect(&provider).await?;
-            lockdown.start_session(&provider.pairing).await?;
+            let mut lockdown = provider.authenticated_lockdown().await?;
             let value = lockdown.get_value(Some("UniqueDeviceID"), None).await?;
             value
                 .as_string()
@@ -197,14 +230,35 @@ pub(crate) async fn connect_saved_phone(
     phone_id: &str,
     report: &mut CheckReport,
 ) -> Result<PhoneConnection, Problem> {
+    connect_saved_phone_inner(phone_id, report, false).await
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) async fn connect_saved_phone_pinned(
+    phone_id: &str,
+    report: &mut CheckReport,
+) -> Result<PhoneConnection, Problem> {
+    connect_saved_phone_inner(phone_id, report, true).await
+}
+
+async fn connect_saved_phone_inner(
+    phone_id: &str,
+    report: &mut CheckReport,
+    pin_device_key: bool,
+) -> Result<PhoneConnection, Problem> {
     if phone_id.is_empty() {
         return Err(Problem::WrongDevice);
     }
     report.transport = Some("appleDaemonNetwork");
-    let address = UsbmuxdAddr::from_env_var().map_err(|_| {
-        report.problem = Some(Problem::NetworkDeviceUnavailable);
-        Problem::NetworkDeviceUnavailable
-    })?;
+    let address = if pin_device_key {
+        // The key must come from this Mac's device daemon.
+        UsbmuxdAddr::default()
+    } else {
+        UsbmuxdAddr::from_env_var().map_err(|_| {
+            report.problem = Some(Problem::NetworkDeviceUnavailable);
+            Problem::NetworkDeviceUnavailable
+        })?
+    };
     let mut mux = step(report, Stage::NetworkInventory, address.connect(0)).await?;
     let devices = step(report, Stage::NetworkInventory, mux.get_devices()).await?;
     let id = exact_network(&devices, phone_id, None).map_err(|error| {
@@ -228,18 +282,14 @@ pub(crate) async fn connect_saved_phone(
         return Err(Problem::WrongDevice);
     }
     pairing.udid = Some(phone_id.to_owned());
-    let provider = SavedPhone::new(
-        NetworkPhone {
-            address,
-            id,
-            udid: phone_id.to_owned(),
-            pairing: pairing.clone(),
-        },
-        phone_id.to_owned(),
-    )
-    .map_err(|_| Problem::WrongDevice)?;
-    let mut lockdown = step(report, Stage::Identity, LockdownClient::connect(&provider)).await?;
-    step(report, Stage::Identity, lockdown.start_session(&pairing)).await?;
+    let network = NetworkPhone {
+        address,
+        id,
+        udid: phone_id.to_owned(),
+        pairing,
+        pin_device_key,
+    };
+    let mut lockdown = step(report, Stage::Identity, network.authenticated_lockdown()).await?;
     let identity = step(
         report,
         Stage::Identity,
@@ -250,6 +300,7 @@ pub(crate) async fn connect_saved_phone(
         report.problem = Some(Problem::WrongDevice);
         return Err(Problem::WrongDevice);
     }
+    let provider = SavedPhone::new(network, phone_id.to_owned()).map_err(|_| Problem::WrongDevice)?;
     Ok(PhoneConnection {
         provider,
         _lockdown: lockdown,

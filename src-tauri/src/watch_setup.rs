@@ -10,7 +10,7 @@ use idevice::{
     Idevice, IdeviceError, IdeviceService, lockdown::LockdownClient, pairing_file::PairingFile,
     provider::IdeviceProvider, services::companion_proxy::CompanionProxy,
 };
-use isideload::sideload::watch_install::start_pinned_watch_session;
+use isideload::sideload::lockdown_tls::start_pinned_lockdown_session;
 use plist::{Dictionary, Value};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, future::Future, sync::Mutex, time::Duration};
@@ -277,7 +277,7 @@ async fn read_developer_mode(lockdown: &mut LockdownClient) -> Result<bool, AppE
 
 #[cfg(target_os = "macos")]
 async fn check_saved_watch_over_wifi(phone_id: &str) -> Result<WatchStatus, AppError> {
-    let phone = crate::manual_wifi::connect_saved_phone(phone_id, &mut Default::default())
+    let phone = crate::manual_wifi::connect_saved_phone_pinned(phone_id, &mut Default::default())
         .await
         .map_err(|_| fail("err.watch_network_phone"))?;
     let provider = &phone.provider;
@@ -287,7 +287,7 @@ async fn check_saved_watch_over_wifi(phone_id: &str) -> Result<WatchStatus, AppE
     let port = forward(provider, LOCKDOWN, "com.apple.mobile.lockdownd").await?;
     let checked = async {
         let connection = connect_forwarded(provider, port).await?;
-        let mut lockdown = start_pinned_watch_session(connection, &pairing)
+        let mut lockdown = start_pinned_lockdown_session(connection, &pairing)
             .await
             .map_err(|_| fail("err.watch_verify_saved_key"))?;
         verify_watch_target(&mut lockdown, &watch_id).await?;
@@ -314,7 +314,7 @@ async fn establish_foreground_session(
     let mut lockdown = LockdownClient::new(connection);
     if let Some(pairing) = cached {
         if pinned {
-            let lockdown = start_pinned_watch_session(lockdown.idevice, &pairing)
+            let lockdown = start_pinned_lockdown_session(lockdown.idevice, &pairing)
                 .await
                 .map_err(|_| fail("err.watch_verify_saved_key"))?;
             return Ok((lockdown, pairing, false));
@@ -340,7 +340,7 @@ async fn establish_foreground_session(
         _ => return Err(fail("err.watch_pair_incomplete")),
     };
     if pinned {
-        let lockdown = start_pinned_watch_session(lockdown.idevice, &pairing)
+        let lockdown = start_pinned_lockdown_session(lockdown.idevice, &pairing)
             .await
             .map_err(|_| fail("err.watch_verify_saved_key"))?;
         return Ok((lockdown, pairing, false));

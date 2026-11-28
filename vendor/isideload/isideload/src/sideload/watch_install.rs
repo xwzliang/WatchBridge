@@ -34,9 +34,7 @@ const WATCH_INSTALL_MAX_RETRY_DELAY_MS: u64 = 2500;
 /// install waiting forever.
 const WATCH_RESPONSE_TIMEOUT: Duration = Duration::from_secs(180);
 mod policy;
-mod trust;
 mod uncapped;
-pub use trust::start_pinned_watch_session;
 use policy::*;
 
 const CENTRAL_DIRECTORY_HEADER: &[u8] = &[0x50, 0x4b, 0x01, 0x02];

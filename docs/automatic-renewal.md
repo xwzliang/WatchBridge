@@ -7,7 +7,7 @@ automatic Watch renewal is not supported.
 
 ## Check a saved Watch over Wi-Fi on macOS
 
-With the iPhone connected by USB, select **Keep this Watch’s trust in the Mac Keychain when pairing** before pairing. Set up Wi-Fi for the iPhone, select its **Network** entry and choose **Check again** in the Watch preparation section. The check requires the saved Watch key, a single paired Watch, a matching device identity and a readable Developer Mode state. It does not start a new pairing or install an app.
+With the iPhone connected by USB, select **Keep this Watch’s trust in the Mac Keychain when pairing** before pairing. Set up Wi-Fi for the iPhone, select its **Network** entry and choose **Check again** in the Watch preparation section. The check verifies the saved iPhone and Watch keys, confirms a single paired Watch and reads its device identity and Developer Mode state. It does not start a new pairing or install an app.
 
 ## Set up an app
 

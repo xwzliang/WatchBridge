@@ -1,5 +1,5 @@
-//! Lockdown TLS for a Watch whose public key was recorded during foreground pairing.
-use std::sync::Arc;
+//! Lockdown TLS for a device whose public key was recorded during pairing.
+use std::{sync::Arc, time::Duration};
 
 use idevice::{Idevice, pairing_file::PairingFile, services::lockdown::LockdownClient};
 use plist::{Dictionary, Value};
@@ -16,7 +16,6 @@ use x509_cert::{
     der::{Decode, Encode},
 };
 
-use super::bounded_operation;
 use crate::SideloadError;
 
 const MAX_LOCKDOWN_REPLY: usize = 64 * 1024;
@@ -28,12 +27,12 @@ fn public_key(certificate: &CertificateDer<'_>) -> Result<Vec<u8>, Error> {
 }
 
 #[derive(Debug)]
-struct PairedWatchKey {
+struct PairedDeviceKey {
     public_key: Vec<u8>,
     algorithms: WebPkiSupportedAlgorithms,
 }
 
-impl ServerCertVerifier for PairedWatchKey {
+impl ServerCertVerifier for PairedDeviceKey {
     fn verify_server_cert(
         &self,
         presented: &CertificateDer<'_>,
@@ -76,7 +75,7 @@ impl ServerCertVerifier for PairedWatchKey {
 
 fn connection_config(pairing: &PairingFile) -> Result<ClientConfig, Report> {
     let provider = Arc::new(ring::default_provider());
-    let verifier = PairedWatchKey {
+    let verifier = PairedDeviceKey {
         public_key: public_key(&pairing.device_certificate)?,
         algorithms: provider.signature_verification_algorithms,
     };
@@ -93,13 +92,13 @@ fn requires_tls(reply: &Dictionary) -> bool {
     !reply.contains_key("Error") && reply.get("EnableSessionSSL") == Some(&Value::Boolean(true))
 }
 
-/// Start a fresh Watch Lockdown session that requires proof of the paired key.
-pub async fn start_pinned_watch_session(
+/// Start a fresh Lockdown session that requires proof of the paired key.
+pub async fn start_pinned_lockdown_session(
     mut connection: Idevice,
     pairing: &PairingFile,
 ) -> Result<LockdownClient, Report> {
     let config = connection_config(pairing)?;
-    bounded_operation(async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         let request = Dictionary::from_iter([
             ("Label", Value::String("WatchBridge".into())),
             ("Request", Value::String("StartSession".into())),
@@ -116,21 +115,22 @@ pub async fn start_pinned_watch_session(
             prefix.try_into().map_err(|_| report!("Invalid Lockdown frame"))?,
         ) as usize;
         if !(1..=MAX_LOCKDOWN_REPLY).contains(&size) {
-            bail!("Watch Lockdown session reply exceeds bounds");
+            bail!("Device Lockdown session reply exceeds bounds");
         }
         let reply = connection.read_raw(size).await.map_err(SideloadError::IdeviceError)?;
         let reply: Dictionary =
-            plist::from_bytes(&reply).map_err(|_| report!("Invalid Watch Lockdown reply"))?;
+            plist::from_bytes(&reply).map_err(|_| report!("Invalid Device Lockdown reply"))?;
         if !requires_tls(&reply) {
-            bail!("Watch Lockdown did not agree to an encrypted session");
+            bail!("Device Lockdown did not agree to an encrypted session");
         }
-        let socket = connection.get_socket().ok_or_else(|| report!("Missing Watch Lockdown socket"))?;
+        let socket = connection.get_socket().ok_or_else(|| report!("Missing Device Lockdown socket"))?;
         let tls = TlsConnector::from(Arc::new(config))
             .connect(ServerName::try_from("Device")?, socket)
             .await?;
         Ok(LockdownClient::new(Idevice::new(Box::new(tls), "WatchBridge")))
     })
     .await
+    .map_err(|_| SideloadError::IdeviceError(idevice::IdeviceError::Timeout))?
 }
 
 #[cfg(test)]
@@ -146,7 +146,7 @@ mod tests {
         let reissued = CertificateParams::new(vec!["second.example.invalid".into()])
             .unwrap().self_signed(&key).unwrap();
         let stranger = rcgen::generate_simple_self_signed(vec!["first.example.invalid".into()]).unwrap();
-        let verifier = PairedWatchKey {
+        let verifier = PairedDeviceKey {
             public_key: public_key(first.der()).unwrap(),
             algorithms: ring::default_provider().signature_verification_algorithms,
         };
@@ -198,7 +198,7 @@ mod tests {
                 tokio_rustls::TlsAcceptor::from(Arc::new(config)).accept(remote).await
             };
             let (client, peer) = tokio::join!(
-                start_pinned_watch_session(Idevice::new(Box::new(local), "test"), &pairing),
+                start_pinned_lockdown_session(Idevice::new(Box::new(local), "test"), &pairing),
                 server
             );
             assert_eq!(client.is_ok(), accepted);
