@@ -213,7 +213,7 @@ fn phone_job() -> Enrollment {
     }
 }
 #[tokio::test]
-async fn native_adapter_rejects_watch_before_archive_or_network_access() {
+async fn native_adapter_rejects_unenrolled_watch_before_archive_or_network_access() {
     let directory =
         std::env::temp_dir().join(format!("iloader-native-guard-{}", std::process::id()));
     assert!(!directory.exists());
@@ -223,8 +223,8 @@ async fn native_adapter_rejects_watch_before_archive_or_network_access() {
     assert_eq!(backend.prepare(&job).await, Err(Failure::WatchNotSupported));
     assert!(backend.prepared.is_none() && backend.job.is_none());
     assert_eq!(
-        backend.connect_device("phone", Some("watch")).await,
-        Err(Failure::WatchNotSupported)
+        backend.discover("phone", Some("watch")).await,
+        Err(Failure::ArchiveMissing)
     );
     assert!(backend.connection.is_none() && backend.session.is_none());
     assert!(!directory.exists());

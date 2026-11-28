@@ -85,6 +85,8 @@ impl Journal for FileJournal {
                 .ok_or("No pending installation")?;
             if job.product.pending.is_some()
                 || job.phone_id != root.phone_id
+                || job.watch_id != root.watch_id
+                || job.product.maintenance_window != root.product.maintenance_window
                 || job.account != root.account
                 || job.team_id != root.team_id
             {
@@ -176,9 +178,11 @@ pub(super) fn read_enrollment(directory: &Path, id: &str) -> Result<Enrollment, 
         if candidate.version != job.version
             || candidate.product.pending.is_some()
             || candidate.phone_id != job.phone_id
+            || candidate.watch_id != job.watch_id
+            || candidate.product.maintenance_window != job.product.maintenance_window
             || candidate.account != job.account
             || candidate.team_id != job.team_id
-            || super::management::require_phone_job(candidate).is_err()
+            || super::management::require_supported_job(candidate).is_err()
             || super::management::main_bundle(&candidate.archive)?
                 != super::management::main_bundle(&job.archive)?
         {

@@ -18,6 +18,8 @@ pub struct ProductState {
     pub authorization: Option<Authorization>,
     #[serde(default)]
     pub pending: Option<Pending>,
+    #[serde(default)]
+    pub maintenance_window: Option<super::maintenance::MaintenanceWindow>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Authorization {
@@ -44,6 +46,9 @@ pub(crate) trait Services {
     type Engine: Backend;
     fn engine(&mut self) -> &mut Self::Engine;
     async fn selected_team(&mut self, account: &str) -> Result<String, Failure>;
+    async fn paired_watch(&mut self, _phone: &str) -> Result<String, String> {
+        Err("Saved Watch trust is not available".into())
+    }
     fn authorize_host_first_use(&mut self) -> Result<(), String>;
 }
 pub(crate) enum Action {
@@ -52,6 +57,7 @@ pub(crate) enum Action {
         phone: String,
         name: String,
         account: String,
+        maintenance_window: Option<super::maintenance::MaintenanceWindow>,
     },
     Renew {
         id: String,
@@ -65,6 +71,10 @@ pub(crate) enum Action {
     },
     Resume {
         id: String,
+    },
+    Reschedule {
+        id: String,
+        window: super::maintenance::MaintenanceWindow,
     },
 }
 #[derive(Serialize)]
@@ -91,8 +101,11 @@ pub(crate) async fn execute<S: Services, C: Clock>(
             phone,
             name,
             account,
+            maintenance_window,
         } => {
-            let (id, existing) = catalog.product_selection(&source, &phone, &name, &account)?;
+            let (id, existing) = catalog.product_selection(
+                &source, &phone, &name, &account, maintenance_window,
+            )?;
             if existing {
                 let job = catalog.job(&id)?;
                 return Ok(ResultView {
@@ -103,6 +116,10 @@ pub(crate) async fn execute<S: Services, C: Clock>(
             }
             let job = resolve_draft(&catalog, &id, directory, services, clock, false).await?;
             (id, job, None, true, false, true)
+        }
+        Action::Reschedule { id, window } => {
+            let enabled = catalog.reschedule_watch(&id, window, clock.now())?;
+            return Ok(ResultView { id, reused: false, enabled });
         }
         Action::Resume { id } => {
             let job = catalog.job(&id)?;
@@ -146,8 +163,8 @@ pub(crate) async fn execute<S: Services, C: Clock>(
             (id, job, None, enable, true, fresh)
         }
     };
-    management::require_phone_job(&job)
-        .map_err(|_| "Automatic renewal supports phone-only IPAs")?;
+    management::require_supported_job(&job)
+        .map_err(|_| "Enrollment is missing required device or schedule evidence")?;
     if job.product.pending.is_some() && !recovery {
         return Err("An earlier installation needs review. Use Resume to finish validated setup, or Recover & renew from View details.".into());
     }
@@ -164,7 +181,7 @@ pub(crate) async fn execute<S: Services, C: Clock>(
     if let Some(source) = replacement {
         let proposed =
             archive::inspect(&source).map_err(|_| "Choose a readable valid replacement IPA")?;
-        management::require_phone_archive(&proposed)?;
+        management::require_supported_archive(&proposed, job.product.maintenance_window)?;
         if management::main_bundle(&proposed)? != management::main_bundle(&job.archive)? {
             return Err("Replacement IPA must contain this same app".into());
         }
@@ -238,6 +255,12 @@ async fn resolve_draft<S: Services, C: Clock>(
     {
         return Err("Recover the failing app before preparing another account request".into());
     }
+    management::require_supported_archive(&draft.archive, draft.maintenance_window)?;
+    let watch = if draft.archive.has_watch {
+        Some(services.paired_watch(&draft.phone_id).await?)
+    } else {
+        None
+    };
     catalog.team_started(id, clock.now())?;
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(60),
@@ -257,7 +280,7 @@ async fn resolve_draft<S: Services, C: Clock>(
             ));
         }
     };
-    let mut job = catalog.confirm(id, &team, None)?;
+    let mut job = catalog.confirm(id, &team, watch.as_deref())?;
     job.product.phone_name = Some(draft.phone_name);
     job.product.display_name = archive::display_name(&path);
     catalog.save_job(id, &job)?;
@@ -296,9 +319,11 @@ fn finish<S: Services, C: Clock>(
         .ok_or("No installation awaits completion")?;
     let mut candidate = (*pending.candidate).clone();
     validated(&candidate, clock.now())?;
-    management::require_phone_job(&candidate)
-        .map_err(|_| "Automatic renewal supports phone-only IPAs")?;
+    management::require_supported_job(&candidate)
+        .map_err(|_| "Enrollment is missing required device or schedule evidence")?;
     if candidate.phone_id != original.phone_id
+        || candidate.watch_id != original.watch_id
+        || candidate.product.maintenance_window != original.product.maintenance_window
         || candidate.account != original.account
         || candidate.team_id != original.team_id
         || management::main_bundle(&candidate.archive)?

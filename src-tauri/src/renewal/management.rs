@@ -9,6 +9,7 @@ use super::{
     DeviceEvidence, Enrollment, Failure, Phase,
     archive::{self, ArchiveIdentity},
     journal::{FileJournal, read_enrollment, write_atomic},
+    maintenance::MaintenanceWindow,
 };
 
 // Automatic renewal is always compiled in; kept as one switch point for callers.
@@ -36,6 +37,8 @@ pub(crate) struct Draft {
     pub(crate) phone_name: String,
     pub(crate) account: String,
     #[serde(default)]
+    pub(crate) maintenance_window: Option<MaintenanceWindow>,
+    #[serde(default)]
     team_attempt: Option<TeamAttempt>,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -59,6 +62,7 @@ pub struct SetupView {
     pub bundle_id: String,
     pub archive_sha256: String,
     pub phone_only: bool,
+    pub maintenance_window: Option<MaintenanceWindow>,
     pub phone_id: String,
     pub phone_name: String,
     pub account: String,
@@ -124,6 +128,7 @@ impl Record {
                 bundle_id,
                 archive_sha256: self.archive().sha256.clone(),
                 phone_only: !self.archive().has_watch,
+                maintenance_window: draft.maintenance_window,
                 phone_id: draft.phone_id.clone(),
                 phone_name: draft.phone_name.clone(),
                 account: draft.account.clone(),
@@ -160,6 +165,7 @@ impl Record {
                 bundle_id,
                 archive_sha256: self.archive().sha256.clone(),
                 phone_only: !self.archive().has_watch,
+                maintenance_window: job.product.maintenance_window,
                 phone_id: job.phone_id.clone(),
                 phone_name: job
                     .product
@@ -317,9 +323,10 @@ impl Catalog {
         phone: &str,
         name: &str,
         account: &str,
+        window: Option<MaintenanceWindow>,
     ) -> Result<(String, bool), String> {
         let archive = archive::inspect(source).map_err(|_| "Choose a readable valid IPA")?;
-        require_phone_archive(&archive)?;
+        require_supported_archive(&archive, window)?;
         for (id, record) in self.records()? {
             if record.phone_id() == phone
                 && main_bundle(record.archive())? == main_bundle(&archive)?
@@ -334,7 +341,8 @@ impl Catalog {
                 if record.archive() != &archive {
                     return Err("This app is already managed. Choose Replace IPA from its menu to update it.".into());
                 }
-                if matches!(record, Record::Enrolled(_)) {
+                if let Record::Enrolled(job) = &record {
+                    require_supported_job(job).map_err(|_| "Remove the old unverified Watch setup before enrolling again")?;
                     return Ok((id, true));
                 }
             }
@@ -345,7 +353,7 @@ impl Catalog {
                     .into(),
             );
         }
-        self.prepare(source, phone.into(), name.into(), account.into())
+        self.prepare_with_window(source, phone.into(), name.into(), account.into(), window)
             .map(|id| (id, false))
     }
     pub(crate) fn into_journal(self, id: &str) -> Result<FileJournal, String> {
@@ -474,7 +482,7 @@ impl Catalog {
             if job.product.pending.is_some() {
                 continue;
             }
-            if require_phone_job(&job).is_err()
+            if require_supported_job(&job).is_err()
                 || !job.enabled
                 || !job.pilot_enabled
                 || !super::product::authorized(&job)
@@ -494,7 +502,7 @@ impl Catalog {
     #[cfg(test)]
     pub(crate) fn retry_connectivity(&self, id: &str, now: i64) -> Result<(), String> {
         let mut job = self.job(id)?;
-        require_phone_job(&job).map_err(|_| "Recovery is phone-only")?;
+        require_supported_job(&job).map_err(|_| "Enrollment is missing required device or schedule evidence")?;
         if !safe_connectivity_failure(&job) {
             return Err("This failure requires review before another renewal".into());
         }
@@ -519,6 +527,17 @@ impl Catalog {
         phone_name: String,
         account: String,
     ) -> Result<String, String> {
+        self.prepare_with_window(source, phone_id, phone_name, account, None)
+    }
+
+    fn prepare_with_window(
+        &self,
+        source: &Path,
+        phone_id: String,
+        phone_name: String,
+        account: String,
+        window: Option<MaintenanceWindow>,
+    ) -> Result<String, String> {
         if [phone_id.as_str(), phone_name.as_str(), account.as_str()]
             .iter()
             .any(|value| value.trim().is_empty() || value.len() > 4096)
@@ -529,12 +548,12 @@ impl Catalog {
         let directory = self.journal.directory();
         let archive = archive::inspect(source)
             .map_err(|_| "Unable to retain the original IPA. Choose a readable, valid IPA.")?;
-        require_phone_archive(&archive)?;
+        require_supported_archive(&archive, window)?;
         let bundle = main_bundle(&archive)?;
         for (id, record) in &records {
             if record.phone_id() == phone_id && main_bundle(record.archive())? == bundle {
                 if let Record::Draft(draft) = record {
-                    if draft.archive == archive && draft.account == account {
+                    if draft.archive == archive && draft.account == account && draft.maintenance_window == window {
                         // Re-selecting the original repairs a missing managed
                         // copy, but must not silently accept a changed copy.
                         retain_expected(source, directory, &archive)?;
@@ -553,6 +572,7 @@ impl Catalog {
             phone_id,
             phone_name,
             account,
+            maintenance_window: window,
         };
         let bytes = serde_json::to_vec_pretty(&draft).map_err(|_| "Unable to save setup")?;
         let drafts = directory.join("drafts");
@@ -689,8 +709,8 @@ impl Catalog {
                 return Err("This setup is already confirmed; use Renew now".into());
             }
         };
-        require_phone_archive(&draft.archive)?;
-        if watch.is_some() {
+        require_supported_archive(&draft.archive, draft.maintenance_window)?;
+        if draft.archive.has_watch != watch.is_some() {
             return Err("Confirm the Watch included in this IPA".into());
         }
         draft
@@ -698,7 +718,10 @@ impl Catalog {
             .verify(self.journal.directory())
             .map_err(|_| "Retained original IPA is missing or changed")?;
         let job = Enrollment {
-            product: Default::default(),
+            product: super::product::ProductState {
+                maintenance_window: draft.maintenance_window,
+                ..Default::default()
+            },
             pilot_enabled: false,
             attempt: None,
             failure_evidence: None,
@@ -744,7 +767,7 @@ impl Catalog {
     #[cfg(test)]
     pub(crate) fn accept_launch(&self, id: &str, now: i64) -> Result<(), String> {
         let mut job = self.job(id)?;
-        require_phone_job(&job).map_err(|_| "Watch saved renewal is unavailable in this build")?;
+        require_supported_job(&job).map_err(|_| "Enrollment is missing required device or schedule evidence")?;
         require_installed(&job, now)?;
         job.launch_confirmed = true;
         self.save_job(id, &job)?;
@@ -766,9 +789,39 @@ impl Catalog {
         require_execution()?;
         self.enable_reviewed(id, now)
     }
+    pub(crate) fn reschedule_watch(
+        &self,
+        id: &str,
+        window: MaintenanceWindow,
+        now: i64,
+    ) -> Result<bool, String> {
+        let mut job = self.job(id)?;
+        require_supported_job(&job).map_err(|_| "This setup has no validated Watch target")?;
+        if job.watch_id.is_none() || !window.valid() || job.product.pending.is_some()
+            || job.phase == Phase::Running
+        {
+            return Err("A paired setup and a valid maintenance window are required".into());
+        }
+        let earliest = std::iter::once(job.iphone.profile_expiry)
+            .chain(job.watch.iter().map(|watch| watch.profile_expiry))
+            .flatten()
+            .min()
+            .unwrap_or(now);
+        let mut next = earliest.saturating_sub(super::RENEWAL_MARGIN)
+            .min(now.saturating_add(super::DAY))
+            .max(now.saturating_add(60));
+        if safe_connectivity_failure(&job) {
+            next = next.max(job.next_attempt);
+        }
+        job.product.maintenance_window = Some(window);
+        job.next_attempt = window.next_attempt(next);
+        self.save_job(id, &job)?;
+        Ok(job.enabled)
+    }
+
     pub(crate) fn validate_enable(&self, id: &str, now: i64) -> Result<(), String> {
         let job = self.job(id)?;
-        require_phone_job(&job).map_err(|_| "Watch saved renewal is unavailable in this build")?;
+        require_supported_job(&job).map_err(|_| "Enrollment is missing required device or schedule evidence")?;
         require_installed(&job, now)?;
         if super::journal::account_hold(self.journal.directory(), &job.account)?.is_some() {
             return Err("Account recovery is required before enabling another app".into());
@@ -790,36 +843,48 @@ impl Catalog {
         job.next_attempt = now
             .saturating_add(super::DAY)
             .min(
-                job.iphone
-                    .profile_expiry
+                std::iter::once(job.iphone.profile_expiry)
+                    .chain(job.watch.iter().map(|watch| watch.profile_expiry))
+                    .flatten()
+                    .min()
                     .unwrap()
                     .saturating_sub(super::RENEWAL_MARGIN),
             )
             .max(now.saturating_add(60));
+        if let Some(window) = job.product.maintenance_window {
+            job.next_attempt = window.next_attempt(job.next_attempt);
+        }
         super::admission::resume(self.journal.directory(), id, || self.save_job(id, &job))
     }
 }
 
-pub(crate) fn require_phone_job(job: &Enrollment) -> Result<(), Failure> {
-    if require_phone_archive(&job.archive).is_err() || job.watch_id.is_some() || job.watch.is_some()
+pub(crate) fn require_supported_job(job: &Enrollment) -> Result<(), Failure> {
+    require_supported_archive(&job.archive, job.product.maintenance_window)
+        .map_err(|_| Failure::WatchNotSupported)?;
+    if job.archive.has_watch != job.watch_id.as_ref().is_some_and(|id| !id.is_empty())
+        || job.archive.has_watch != job.watch.is_some()
+        || (job.watch_id.is_some() && !job.archive.has_watch)
     {
-        return Err(Failure::WatchNotSupported);
+        return Err(Failure::WrongDevice);
     }
     Ok(())
 }
-pub(crate) fn require_phone_archive(archive: &ArchiveIdentity) -> Result<(), String> {
-    if archive.has_watch
-        || archive
-            .bundles
-            .iter()
-            .any(|(path, _)| path.split('/').any(|part| part == "Watch"))
-    {
-        return Err(
-            "Saved renewal currently supports phone-only IPAs. Watch renewal is not enabled."
-                .into(),
-        );
+
+pub(crate) fn require_supported_archive(
+    archive: &ArchiveIdentity,
+    window: Option<MaintenanceWindow>,
+) -> Result<(), String> {
+    let has_companion = archive.bundles.iter()
+        .any(|(path, _)| path.split('/').any(|part| part == "Watch"));
+    if archive.has_watch != has_companion {
+        return Err("The IPA’s saved companion metadata is inconsistent".into());
     }
-    Ok(())
+    match (has_companion, window) {
+        (false, None) => Ok(()),
+        (true, Some(window)) if cfg!(target_os = "macos") && window.valid() => Ok(()),
+        (true, _) => Err("Paired renewal requires macOS and a daily maintenance window of at least 22 minutes".into()),
+        (false, Some(_)) => Err("The selected IPA has no Watch companion".into()),
+    }
 }
 
 pub(crate) fn safe_connectivity_failure(job: &Enrollment) -> bool {

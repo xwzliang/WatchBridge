@@ -23,6 +23,9 @@ impl Fixture {
         Self(p)
     }
     fn ipa(&self, bundle: &str, revision: u32) -> PathBuf {
+        self.archive(bundle, revision, false)
+    }
+    fn archive(&self, bundle: &str, revision: u32, watch: bool) -> PathBuf {
         let p = self.0.join(format!("{bundle}-{revision}.ipa"));
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&p).unwrap());
         zip.start_file(
@@ -31,6 +34,13 @@ impl Fixture {
         )
         .unwrap();
         write!(zip, "<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{bundle}</string><key>CFBundleDisplayName</key><string>App {bundle}</string><key>CFBundleVersion</key><string>{revision}</string></dict></plist>").unwrap();
+        if watch {
+            zip.start_file(
+                "Payload/Test.app/Watch/Watch.app/Info.plist",
+                zip::write::SimpleFileOptions::default(),
+            ).unwrap();
+            write!(zip, "<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{bundle}.watchkitapp</string></dict></plist>").unwrap();
+        }
         zip.finish().unwrap();
         p
     }
@@ -63,6 +73,8 @@ struct External {
     ready: bool,
     unknown_expiry: bool,
     block_after_reply: bool,
+    paired: bool,
+    time_after_sign: Option<i64>,
 }
 impl Backend for External {
     type Signed = ();
@@ -78,7 +90,8 @@ impl Backend for External {
         self.bundle = management::main_bundle(&job.archive).unwrap().into();
         Ok(())
     }
-    async fn discover(&mut self, _: &str, _: Option<&str>) -> Result<(), Failure> {
+    async fn discover(&mut self, _: &str, watch: Option<&str>) -> Result<(), Failure> {
+        assert_eq!(watch, self.paired.then_some("the-enrolled-watch"));
         if let Some(f @ (Failure::Offline | Failure::DeviceLocked)) = &self.failure {
             return Err(f.clone());
         }
@@ -106,6 +119,9 @@ impl Backend for External {
         Ok(())
     }
     async fn sign(&mut self, _: &Enrollment) -> Result<(), Failure> {
+        if let Some(new_time) = self.time_after_sign.take() {
+            self.time.0.store(new_time, Ordering::SeqCst);
+        }
         Ok(())
     }
     async fn install_iphone(&mut self, _: &()) -> Result<Option<i64>, Failure> {
@@ -126,7 +142,9 @@ impl Backend for External {
         Ok((!self.unknown_expiry).then(|| self.time.now() + 7 * DAY))
     }
     async fn install_watch(&mut self, _: &()) -> Result<Option<i64>, Failure> {
-        panic!("No Watch work")
+        assert!(self.paired, "Phone-only enrollment must never install a Watch app");
+        self.calls.lock().unwrap().push(format!("watch:{}", self.bundle));
+        Ok(Some(self.time.now() + 7 * DAY))
     }
 }
 struct Runtime {
@@ -146,6 +164,13 @@ impl Services for Runtime {
         match &self.team_failure {
             Some(f) => Err(f.clone()),
             None => Ok("TEAM".into()),
+        }
+    }
+    async fn paired_watch(&mut self, _: &str) -> Result<String, String> {
+        if self.engine.paired {
+            Ok("the-enrolled-watch".into())
+        } else {
+            Err("Watch trust missing".into())
         }
     }
     fn authorize_host_first_use(&mut self) -> Result<(), String> {
@@ -177,6 +202,8 @@ fn runtime(f: &Fixture) -> (Runtime, Time) {
                 ready: true,
                 unknown_expiry: false,
                 block_after_reply: false,
+                paired: false,
+                time_after_sign: None,
             },
             team_failure: None,
             team_calls: 0,
@@ -192,6 +219,7 @@ fn install(source: PathBuf) -> Action {
         phone: "same-phone".into(),
         name: "Phone".into(),
         account: "same@example.invalid".into(),
+        maintenance_window: None,
     }
 }
 
@@ -222,7 +250,7 @@ async fn two_different_apps_same_phone_account_install_and_repeat_due_serially_w
         assert_eq!(ids.len(), 2);
         for id in ids {
             let mut owned = FileJournal::acquire(&f.0, &id).unwrap();
-            super::super::run_phone_host(&mut rt.engine, &mut owned, &time, Trigger::Background)
+            super::super::run_enrolled_job(&mut rt.engine, &mut owned, &time, Trigger::Background)
                 .await
                 .unwrap();
         }
@@ -708,4 +736,84 @@ async fn locked_product_commands_fail_once_without_auth_or_automatic_candidate_r
         assert!(view.pending_install);
         assert!(!view.can_retry_connectivity);
     }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn paired_enrollment_installs_both_and_waits_for_the_local_maintenance_window() {
+    use chrono::{Local, TimeZone};
+    use super::super::Decision;
+
+    let f = Fixture::new();
+    let (mut runtime, clock) = runtime(&f);
+    runtime.engine.paired = true;
+    let first = Local.with_ymd_and_hms(2026, 1, 5, 10, 5, 0)
+        .single().unwrap().timestamp();
+    clock.0.store(first, Ordering::SeqCst);
+
+    let window = serde_json::from_value(serde_json::json!({
+        "startMinute": 600, "endMinute": 720,
+    })).unwrap();
+    let source = f.archive("app.paired", 1, true);
+    assert!(
+        execute(&f.0, &mut runtime, &clock, install(source.clone())).await
+            .unwrap_err().contains("maintenance window")
+    );
+    assert!(runtime.engine.calls.lock().unwrap().is_empty());
+    let result = execute(&f.0, &mut runtime, &clock, Action::Install {
+        source,
+        phone: "same-phone".into(),
+        name: "Phone".into(),
+        account: "same@example.invalid".into(),
+        maintenance_window: Some(window),
+    }).await.unwrap();
+    let enrolled = f.job(&result.id);
+    assert!(result.enabled && authorized(&enrolled));
+    assert_eq!(enrolled.watch_id.as_deref(), Some("the-enrolled-watch"));
+    assert_eq!(enrolled.iphone.profile_expiry, Some(first + 7 * DAY));
+    assert_eq!(enrolled.watch.unwrap().profile_expiry, Some(first + 7 * DAY));
+    assert_eq!(&*runtime.engine.calls.lock().unwrap(), &["auth:app.paired", "install:app.paired", "watch:app.paired"]);
+
+    // A background invocation after the window does not start authentication.
+    let late = Local.with_ymd_and_hms(2026, 1, 9, 16, 0, 0)
+        .single().unwrap().timestamp();
+    clock.0.store(late, Ordering::SeqCst);
+    let mut journal = FileJournal::acquire(&f.0, &result.id).unwrap();
+    let next = match super::super::run_enrolled_job(&mut runtime.engine, &mut journal, &clock, Trigger::Background).await.unwrap() {
+        Decision::WaitUntil(next) => next,
+        unexpected => panic!("Renewal did not defer after the daily window: {unexpected:?}"),
+    };
+    assert!(next > late);
+    assert_eq!(runtime.engine.calls.lock().unwrap().len(), 3);
+
+    // A local clock change during signing must stop before the first upload.
+    clock.0.store(next, Ordering::SeqCst);
+    runtime.engine.time_after_sign = Some(next + 7 * 3600);
+    let next = match super::super::run_enrolled_job(&mut runtime.engine, &mut journal, &clock, Trigger::Background).await.unwrap() {
+        Decision::WaitUntil(next) => next,
+        unexpected => panic!("Signing overrun did not defer before upload: {unexpected:?}"),
+    };
+    assert_eq!(runtime.engine.calls.lock().unwrap().len(), 4);
+    assert!(next > clock.now());
+
+    clock.0.store(next, Ordering::SeqCst);
+    super::super::run_enrolled_job(&mut runtime.engine, &mut journal, &clock, Trigger::Background).await.unwrap();
+    let renewed = journal.load().unwrap();
+    assert_eq!(renewed.iphone.profile_expiry, Some(next + 7 * DAY));
+    assert_eq!(renewed.watch.unwrap().profile_expiry, Some(next + 7 * DAY));
+    assert_eq!(runtime.engine.calls.lock().unwrap().len(), 7);
+    drop(journal);
+    management::pause_setup(&f.0, &result.id).unwrap();
+    let later_window = serde_json::from_value(serde_json::json!({
+        "startMinute": 660, "endMinute": 780,
+    })).unwrap();
+    let updated = execute(&f.0, &mut runtime, &clock, Action::Reschedule {
+        id: result.id.clone(),
+        window: later_window,
+    }).await.unwrap();
+    assert!(!updated.enabled);
+    let saved = f.job(&result.id);
+    assert_eq!(saved.product.maintenance_window, Some(later_window));
+    assert_eq!(saved.watch.unwrap().profile_expiry, Some(next + 7 * DAY));
+    assert_eq!(runtime.engine.calls.lock().unwrap().len(), 7);
 }

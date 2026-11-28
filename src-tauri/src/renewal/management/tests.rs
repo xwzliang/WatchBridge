@@ -41,6 +41,7 @@ fn legacy_watch_draft_cannot_be_confirmed_or_downgraded() {
     let archive = archive::retain(&ipa, catalog.journal.directory()).unwrap();
     let id = identity("phone", main_bundle(&archive).unwrap());
     let draft = Draft {
+        maintenance_window: None,
         team_attempt: None,
         version: 1,
         archive,

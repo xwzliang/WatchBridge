@@ -7,6 +7,7 @@ pub mod desktop;
 pub mod host;
 pub mod journal;
 pub mod live;
+pub mod maintenance;
 pub mod management;
 pub mod product;
 pub mod session_diagnostic;
@@ -36,6 +37,7 @@ pub enum Failure {
     AccountMismatch,
     LaunchConfirmationRequired,
     WatchNotSupported,
+    WatchDeveloperMode,
     DeviceLocked,
 }
 
@@ -178,6 +180,14 @@ impl Enrollment {
             .as_ref()
             .is_some_and(|w| trigger != Trigger::Background || w.due(now));
         if iphone || watch {
+            if trigger == Trigger::Background {
+                if let Some(window) = self.product.maintenance_window {
+                    let start = window.next_attempt(now);
+                    if start > now {
+                        return Decision::WaitUntil(start);
+                    }
+                }
+            }
             return Decision::Renew { iphone, watch };
         }
         let earliest = std::iter::once(self.iphone.profile_expiry)
@@ -271,14 +281,14 @@ pub trait Backend {
 
 /// Shared native host dispatch: recheck admission under the install lease even
 /// when another enrollment's failure changed the account after job selection.
-pub(crate) async fn run_phone_host<B: Backend, C: Clock>(
+pub(crate) async fn run_enrolled_job<B: Backend, C: Clock>(
     backend: &mut B,
     journal: &mut journal::FileJournal,
     clock: &C,
     trigger: Trigger,
 ) -> Result<Decision, String> {
     let job = journal.load()?;
-    management::require_phone_job(&job).map_err(|_| "Automatic renewal is phone-only")?;
+    management::require_supported_job(&job).map_err(|_| "Enrollment is missing required device or schedule evidence")?;
     if !job.enabled {
         return Ok(Decision::Paused);
     }
@@ -368,6 +378,19 @@ pub async fn run<B: Backend, J: Journal, C: Clock>(
     }
     step!(AttemptStage::Authenticating, backend.session(&job.account));
     let signed = step!(AttemptStage::Signing, backend.sign(&job));
+    // The local clock can change while the app is signing. A paired job whose
+    // time moved outside the window leaves both installed apps untouched.
+    if trigger == Trigger::Background {
+        if let Some(window) = job.product.maintenance_window {
+            let now = clock.now();
+            if !window.permits_uploads(now) {
+                job.phase = Phase::Idle;
+                job.next_attempt = window.next_attempt(now);
+                journal.save(&job)?;
+                return Ok(Decision::WaitUntil(job.next_attempt));
+            }
+        }
+    }
     if iphone {
         job.iphone.last_attempt = Some(clock.now());
         let expiry = step!(

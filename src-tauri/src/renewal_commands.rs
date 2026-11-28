@@ -24,6 +24,7 @@ pub async fn install_auto_renewal(
     expected_phone: String,
     expected_account: String,
     anisette_url: String,
+    maintenance_window: Option<crate::renewal::maintenance::MaintenanceWindow>,
 ) -> Result<crate::renewal::product::ResultView, String> {
     crate::renewal::management::require_execution()?;
     let (phone, account) = selected_identity(&handle, &expected_phone, &expected_account)?;
@@ -42,6 +43,7 @@ pub async fn install_auto_renewal(
             phone,
             name,
             account,
+            maintenance_window,
         },
     )
     .await
@@ -54,6 +56,7 @@ pub async fn manage_renewal_app(
     action: String,
     app_path: Option<String>,
     anisette_url: String,
+    maintenance_window: Option<crate::renewal::maintenance::MaintenanceWindow>,
 ) -> Result<crate::renewal::product::ResultView, String> {
     crate::renewal::management::require_execution()?;
     use crate::renewal::product::Action;
@@ -65,6 +68,10 @@ pub async fn manage_renewal_app(
         },
         "recover" => Action::Recover { id },
         "resume" => Action::Resume { id },
+        "schedule" => Action::Reschedule {
+            id,
+            window: maintenance_window.ok_or("Choose a maintenance window")?,
+        },
         _ => return Err("Unknown app action".into()),
     };
     product_action(handle, anisette_url, action).await

@@ -1,4 +1,4 @@
-//! Saved phone-only renewal through reusable account sessions.
+//! Saved phone and paired Watch renewal through reusable account sessions.
 use super::{
     Backend, Clock, Decision, Enrollment, Failure, Trigger, archive,
     journal::FileJournal,
@@ -64,6 +64,15 @@ impl super::product::Services for ProductServices {
             .map_err(|error| classify(&error, Failure::AccountSessionFailed))?;
         Ok(team.team_id.clone())
     }
+    #[cfg(target_os = "macos")]
+    async fn paired_watch(&mut self, phone: &str) -> Result<String, String> {
+        let watch = crate::watch_setup::connect_saved_watch(phone, None)
+            .await
+            .map_err(|error| format!("Paired device check failed: {:?}", saved_watch_failure(error)))?;
+        require_watch_developer_mode(watch.status.developer_mode)
+            .map_err(|_| "Turn on Developer Mode on the paired Watch")?;
+        Ok(watch.watch_id)
+    }
     fn authorize_host_first_use(&mut self) -> Result<(), String> {
         self.app
             .state::<super::host::Host>()
@@ -108,7 +117,7 @@ pub async fn run_live_job(
     let mut journal = FileJournal::acquire(&directory, id)?;
     let mut backend = LiveBackend::new(directory, anisette_url)?;
     backend.storage_policy = crate::secure_storage::saved_credentials_policy(&app);
-    Box::pin(super::run_phone_host(
+    Box::pin(super::run_enrolled_job(
         &mut backend,
         &mut journal,
         &SystemClock,
@@ -119,8 +128,33 @@ pub async fn run_live_job(
 
 struct Connection {
     phone_id: String,
-    phone: PhoneConnection,
+    route: DeviceRoute,
 }
+
+enum DeviceRoute {
+    Phone(PhoneConnection),
+    #[cfg(target_os = "macos")]
+    Paired(crate::watch_setup::SavedWatchConnection),
+}
+
+impl DeviceRoute {
+    fn phone(&self) -> &PhoneConnection {
+        match self {
+            Self::Phone(phone) => phone,
+            #[cfg(target_os = "macos")]
+            Self::Paired(pair) => &pair.phone,
+        }
+    }
+
+    fn watch_id(&self) -> Option<&str> {
+        match self {
+            Self::Phone(_) => None,
+            #[cfg(target_os = "macos")]
+            Self::Paired(pair) => Some(&pair.watch_id),
+        }
+    }
+}
+
 struct Session {
     signer: Sideloader,
     team: DeveloperTeam,
@@ -152,26 +186,84 @@ impl LiveBackend {
     }
 }
 
+fn phone_failure(problem: manual_wifi::Problem) -> Failure {
+    match problem {
+        manual_wifi::Problem::WrongDevice => Failure::WrongDevice,
+        manual_wifi::Problem::TrustRejected | manual_wifi::Problem::SavedPairingUnavailable => {
+            Failure::TrustRequired
+        }
+        manual_wifi::Problem::DeviceLocked => Failure::DeviceLocked,
+        _ => Failure::Offline,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn saved_watch_failure(error: crate::watch_setup::SavedWatchConnectionError) -> Failure {
+    use crate::watch_setup::SavedWatchConnectionError as Error;
+    match error {
+        Error::Phone(problem) => phone_failure(problem),
+        Error::Registry(_) => Failure::Offline,
+        Error::MissingTrust | Error::Keychain(_) => Failure::TrustRequired,
+        Error::Receiver(error) => watch_receiver_failure(&error, Failure::Offline),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn watch_receiver_failure(error: &Report, fallback: Failure) -> Failure {
+    use idevice::IdeviceError;
+    use isideload::{SideloadError, sideload::watch_install::SavedWatchError};
+    let mut match_failure = fallback;
+    for cause in error.iter_reports() {
+        if let Some(boundary) = cause.downcast_current_context::<SavedWatchError>() {
+            match_failure = match boundary {
+                SavedWatchError::WrongWatch => Failure::WrongDevice,
+                SavedWatchError::TrustRequired => Failure::TrustRequired,
+                SavedWatchError::DeveloperMode => Failure::WatchDeveloperMode,
+            };
+        }
+        if match_failure == Failure::TrustRequired || match_failure == Failure::Offline {
+            if let Some(SideloadError::IdeviceError(native)) = cause.downcast_current_context() {
+                match native {
+                    IdeviceError::PasswordProtected | IdeviceError::DeviceLocked => {
+                        return Failure::DeviceLocked;
+                    }
+                    IdeviceError::Timeout | IdeviceError::NoEstablishedConnection => {
+                        match_failure = Failure::Offline;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    match_failure
+}
+
+#[cfg(target_os = "macos")]
+fn require_watch_developer_mode(enabled: bool) -> Result<(), Failure> {
+    if enabled { Ok(()) } else { Err(Failure::WatchDeveloperMode) }
+}
+
 impl LiveBackend {
     async fn connect_device(&mut self, phone: &str, watch: Option<&str>) -> Result<(), Failure> {
         self.connection = None;
-        if watch.is_some() {
-            return Err(Failure::WatchNotSupported);
-        }
-        let mut report = manual_wifi::CheckReport::default();
-        let connection = manual_wifi::connect_saved_phone(phone, &mut report)
-            .await
-            .map_err(|problem| match problem {
-                manual_wifi::Problem::WrongDevice => Failure::WrongDevice,
-                manual_wifi::Problem::TrustRejected
-                | manual_wifi::Problem::SavedPairingUnavailable => Failure::TrustRequired,
-                manual_wifi::Problem::DeviceLocked => Failure::DeviceLocked,
-                _ => Failure::Offline,
-            })?;
-        self.connection = Some(Connection {
-            phone_id: phone.into(),
-            phone: connection,
-        });
+        let route = match watch {
+            #[cfg(target_os = "macos")]
+            Some(expected_watch) => {
+                let paired = crate::watch_setup::connect_saved_watch(phone, Some(expected_watch))
+                    .await
+                    .map_err(saved_watch_failure)?;
+                require_watch_developer_mode(paired.status.developer_mode)?;
+                DeviceRoute::Paired(paired)
+            }
+            #[cfg(not(target_os = "macos"))]
+            Some(_) => return Err(Failure::WatchNotSupported),
+            None => DeviceRoute::Phone(
+                manual_wifi::connect_saved_phone(phone, &mut Default::default())
+                    .await
+                    .map_err(phone_failure)?,
+            ),
+        };
+        self.connection = Some(Connection { phone_id: phone.into(), route });
         Ok(())
     }
 }
@@ -228,6 +320,8 @@ pub struct Signed {
     _prepared: Prepared,
     path: PathBuf,
     phone_expiry: Option<i64>,
+    #[cfg(target_os = "macos")]
+    watch_expiry: Option<i64>,
 }
 
 fn require_archive_enrollment(job: &Enrollment) -> Result<(), Failure> {
@@ -418,7 +512,7 @@ impl Backend for LiveBackend {
     async fn prepare(&mut self, job: &Enrollment) -> Result<(), Failure> {
         self.connection = None;
         self.prepared = None;
-        super::management::require_phone_job(job)?;
+        super::management::require_supported_job(job)?;
         require_archive_enrollment(job)?;
         self.prepared = Some(Prepared::create(
             &job.archive,
@@ -430,7 +524,7 @@ impl Backend for LiveBackend {
 
     async fn discover(&mut self, phone: &str, watch: Option<&str>) -> Result<(), Failure> {
         let job = self.job.as_ref().ok_or(Failure::ArchiveMissing)?;
-        super::management::require_phone_job(job)?;
+        super::management::require_supported_job(job)?;
         require_archive_enrollment(job)?;
         if job.phone_id != phone || job.watch_id.as_deref() != watch {
             return Err(Failure::WrongDevice);
@@ -470,7 +564,9 @@ impl Backend for LiveBackend {
 
     async fn sign(&mut self, job: &Enrollment) -> Result<Signed, Failure> {
         let connection = self.connection.as_ref().ok_or(Failure::Offline)?;
-        if connection.phone_id != job.phone_id || job.watch_id.is_some() {
+        if connection.phone_id != job.phone_id
+            || connection.route.watch_id() != job.watch_id.as_deref() {
+
             return Err(Failure::WrongDevice);
         }
         let session = self.session.as_mut().ok_or(Failure::MissingCredentials)?;
@@ -507,15 +603,24 @@ impl Backend for LiveBackend {
             _prepared: prepared,
             path,
             phone_expiry: report.iphone_profile_expiry,
+            #[cfg(target_os = "macos")]
+            watch_expiry: report.watch_profile_expiry,
         })
     }
 
     async fn install_iphone(&mut self, signed: &Signed) -> Result<Option<i64>, Failure> {
-        let connection = self.connection.as_mut().ok_or(Failure::Offline)?;
+        let connection = self.connection.as_ref().ok_or(Failure::Offline)?;
+        #[cfg(target_os = "macos")]
+        if let DeviceRoute::Paired(watch) = &connection.route {
+            let checked = isideload::sideload::watch_install::check_saved_watch(
+                &watch.phone.provider, &watch.watch_id, &watch.pairing,
+            ).await.map_err(|error| watch_receiver_failure(&error, Failure::Installation))?;
+            require_watch_developer_mode(checked.developer_mode)?;
+        }
         tokio::time::timeout(
             Duration::from_secs(300),
             Box::pin(install_app(
-                &connection.phone.provider,
+                &connection.route.phone().provider,
                 &signed.path,
                 |_| {},
             )),
@@ -525,6 +630,21 @@ impl Backend for LiveBackend {
         .map_err(|error| classify(&error, Failure::Installation))?;
         Ok(signed.phone_expiry)
     }
+    #[cfg(target_os = "macos")]
+    async fn install_watch(&mut self, signed: &Signed) -> Result<Option<i64>, Failure> {
+        let connection = self.connection.as_ref().ok_or(Failure::Offline)?;
+        let DeviceRoute::Paired(watch) = &connection.route else {
+            return Err(Failure::WrongDevice);
+        };
+        let bundle = Bundle::new(signed.path.clone())
+            .map_err(|error| classify(&error, Failure::ArchiveChanged))?;
+        isideload::sideload::watch_install::install_saved_watch_apps(
+            &watch.phone.provider, &watch.watch_id, &watch.pairing, bundle.watch_apps(), &|_| {},
+        ).await.map_err(|error| watch_receiver_failure(&error, Failure::Installation))?;
+        Ok(signed.watch_expiry)
+    }
+
+    #[cfg(not(target_os = "macos"))]
     async fn install_watch(&mut self, _: &Signed) -> Result<Option<i64>, Failure> {
         Err(Failure::WatchNotSupported)
     }

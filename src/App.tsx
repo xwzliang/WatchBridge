@@ -14,7 +14,7 @@ import { Certificates } from "./pages/Certificates";
 import { Settings } from "./pages/Settings";
 import { InstallProgress, validProgress, type InstallProgressUpdate } from "./components/InstallProgress";
 import { usePlatform } from "./PlatformContext";
-import { WifiRenewal } from "./components/WifiRenewal";
+import { RenewalSetups } from "./components/RenewalSetups";
 import "./App.css";
 import "./WatchBridge.css";
 
@@ -139,7 +139,7 @@ export default function App() {
           {advanced && <>
             <Settings ensureSelectedDevice={() => Boolean(device)} setSelectedDevice={setDevice} platform={platform} shortcutLabel={(mac, windows) => platform === "mac" ? mac : windows} checkKeyring={checkKeyring} />
             {platform === "mac" && <section className="wb-card wb-step">
-              <WifiRenewal device={device} signedIn={!!account} />
+              <RenewalSetups device={device} account={account} />
             </section>}
           </>}
           <footer className="wb-attribution"><Trans i18nKey="wb.footer" components={{ l1: <button onClick={() => openLink("https://github.com/nab138/iloader")} />, l2: <button onClick={() => openLink("https://github.com/AndreySemjonov/iloader")} />, l3: <button onClick={() => openLink("https://github.com/oacevedo/xtool/tree/feat/experimental-watchos")} /> }} /></footer>

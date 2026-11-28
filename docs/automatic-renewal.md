@@ -1,15 +1,16 @@
 # Automatic renewal
 
-This fork can install and renew multiple **iPhone-only apps** over Wi-Fi. Each
-saved app keeps its own original IPA, phone, signing account and renewal result.
-Manual installation of apps that include an Apple Watch companion is separate;
-automatic Watch renewal is not supported.
+WatchBridge renews saved iPhone apps and their Apple Watch companions over
+Wi-Fi. Paired automatic renewal uses the macOS local device daemon, saved iPhone
+and Watch trust, and a maintenance window chosen during enrollment. Each setup
+retains its own original IPA, signing account, and result and expiry for each
+device. Paired renewal needs validation on physical devices.
 
 ## Check a saved Watch over Wi-Fi on macOS
 
 With the iPhone connected by USB, select **Keep this Watch’s trust in the Mac Keychain when pairing** before pairing. Set up Wi-Fi for the iPhone, select its **Network** entry and choose **Check again** in the Watch preparation section. The check verifies the saved iPhone and Watch keys, confirms a single paired Watch and reads its device identity and Developer Mode state. It does not start a new pairing or install an app.
 
-For a foreground paired renewal, open **Settings and logs**, select the iPhone's Network entry, and enable **Renew a paired app using saved Watch trust**. Choose the original paired IPA. This path checks both device keys before signing, reuses the existing certificate, and reports the phone and Watch installation results separately. Run the first check and renewal while the devices are unlocked and the Watch alarm is idle. Hardware validation is still pending.
+For a foreground paired renewal, select the iPhone's Network entry and open **Settings and logs**. Under **Your apps**, open troubleshooting and enable **Renew a paired app using saved Watch trust**. Choose the original paired IPA. This path checks both device keys before signing, reuses the existing certificate, and reports the phone and Watch installation results separately. Run the first check and renewal while the devices are unlocked and the Watch alarm is idle. Hardware validation is still pending.
 
 ## Set up an app
 
@@ -20,8 +21,14 @@ For a foreground paired renewal, open **Settings and logs**, select the iPhone's
    use **Repair Wi-Fi pairing** with USB connected. Then disconnect USB, refresh
    devices and select the phone's Wi-Fi entry.
 2. Sign in with saved credentials enabled.
-3. Under **Your apps**, choose **Install & auto-renew** and select the original
-   IPA. Repeat for additional apps. Open each installed app to check it works.
+3. Complete the first USB installation to establish the signing identity for
+   both devices. Open each app to confirm it works.
+4. Open **Settings and logs** and find **Your apps**. For an IPA with a
+   companion, check **This IPA includes an Apple Watch app** and choose a daily
+   maintenance window in Mac local time when both devices are available and
+   the alarm is idle. Select **Install & auto-renew** and choose the original
+   IPA. WatchBridge first tests signing and installation on both devices using
+   saved credentials. It enables the setup after both installs return success.
 
 The original archive is retained locally for future signing. Selecting an IPA
 does not turn this computer into a network server. Renewal still contacts the
@@ -36,8 +43,12 @@ work already in progress may finish.
 
 Keep iLoader running and the PC awake. Enabled apps are normally checked daily
 and renewed when their signed profile has 72 hours or less remaining, well before
-the 7-day expiry of a free Apple account. A sleeping
-PC cannot perform a renewal. The next eligible check is considered when the host
+the 7-day expiry of a free Apple account. A paired attempt starts only when
+the window has at least 21 minutes remaining. The host checks again before
+upload in case the clock changed during signing. Choose a window outside
+overnight alarms and naps. Edit the window in the app's saved setup details.
+WatchBridge uses the chosen hours and has no live alarm-state check. A sleeping
+Mac cannot perform a renewal. The next eligible check is considered when the host
 runs again; there is no guarantee that a locked or unreachable phone can install.
 
 If discovery finds the phone offline or locked before authentication begins,

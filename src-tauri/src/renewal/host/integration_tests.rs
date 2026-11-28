@@ -132,7 +132,7 @@ impl Port for RealPort {
     async fn attempt(&mut self, id: &str) -> Result<(), String> {
         let mut journal = renewal::journal::FileJournal::acquire(&self.directory, id)?;
         let time = Time(self.external.time.clone());
-        renewal::run_phone_host(
+        renewal::run_enrolled_job(
             &mut self.external,
             &mut journal,
             &time,
@@ -295,7 +295,7 @@ fn account_stops_survive_restart_and_cannot_be_bypassed_by_another_enrollment() 
                 };
                 let mut journal =
                     renewal::journal::FileJournal::acquire(&fixture.0, &first).unwrap();
-                renewal::run_phone_host(
+                renewal::run_enrolled_job(
                     &mut external,
                     &mut journal,
                     &Time(time.clone()),
@@ -321,7 +321,7 @@ fn account_stops_survive_restart_and_cannot_be_bypassed_by_another_enrollment() 
                 let mut journal =
                     renewal::journal::FileJournal::acquire(&fixture.0, &second).unwrap();
                 assert_eq!(
-                    renewal::run_phone_host(
+                    renewal::run_enrolled_job(
                         &mut external,
                         &mut journal,
                         &Time(time),
@@ -455,7 +455,7 @@ async fn every_owned_phase_timeout_is_durable_and_never_automatically_replayed()
         };
         let time = Time(Arc::new(AtomicI64::new(100)));
         assert_eq!(
-            renewal::run_phone_host(
+            renewal::run_enrolled_job(
                 &mut external,
                 &mut journal,
                 &time,
@@ -471,7 +471,7 @@ async fn every_owned_phase_timeout_is_durable_and_never_automatically_replayed()
         assert_eq!(result.attempt.unwrap().stage, stage);
         external.calls.clear();
         assert!(
-            renewal::run_phone_host(
+            renewal::run_enrolled_job(
                 &mut external,
                 &mut journal,
                 &time,
@@ -498,7 +498,7 @@ async fn only_new_successful_manual_recovery_on_failed_app_and_owner_acceptance_
         observer: None,
     };
     let mut journal = renewal::journal::FileJournal::acquire(&fixture.0, &id).unwrap();
-    renewal::run_phone_host(
+    renewal::run_enrolled_job(
         &mut external,
         &mut journal,
         &Time(time.clone()),
@@ -650,7 +650,7 @@ fn per_app_pause_persists_during_owned_install_and_drains_without_losing_outcome
             };
             let mut journal = renewal::journal::FileJournal::acquire(&fixture.0, &id).unwrap();
             let task = tokio::task::spawn_local(async move {
-                renewal::run_phone_host(
+                renewal::run_enrolled_job(
                     &mut external,
                     &mut journal,
                     &Time(Arc::new(AtomicI64::new(100))),
@@ -733,7 +733,7 @@ async fn per_app_pause_after_selection_is_a_quiet_admission_stop() {
         calls: vec![],
     };
     assert_eq!(
-        renewal::run_phone_host(
+        renewal::run_enrolled_job(
             &mut external,
             &mut journal,
             &Time(Arc::new(AtomicI64::new(100))),
@@ -899,7 +899,7 @@ async fn connectivity_failures_after_discovery_require_attention_and_never_repla
                 calls: vec![],
             };
             let mut journal = renewal::journal::FileJournal::acquire(&fixture.0, &id).unwrap();
-            let decision = renewal::run_phone_host(
+            let decision = renewal::run_enrolled_job(
                 &mut external,
                 &mut journal,
                 &Time(Arc::new(AtomicI64::new(100))),

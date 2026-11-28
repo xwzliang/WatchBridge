@@ -284,31 +284,61 @@ pub(crate) struct SavedWatchConnection {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) async fn connect_saved_watch(phone_id: &str) -> Result<SavedWatchConnection, AppError> {
-    use isideload::sideload::watch_install::{SavedWatchError, check_saved_watch};
+pub(crate) enum SavedWatchConnectionError {
+    Phone(crate::manual_wifi::Problem),
+    Registry(AppError),
+    Keychain(AppError),
+    MissingTrust,
+    Receiver(rootcause::Report),
+}
+
+#[cfg(target_os = "macos")]
+impl From<SavedWatchConnectionError> for AppError {
+    fn from(error: SavedWatchConnectionError) -> Self {
+        use isideload::sideload::watch_install::SavedWatchError;
+        match error {
+            SavedWatchConnectionError::Phone(_) => fail("err.watch_network_phone"),
+            SavedWatchConnectionError::Registry(error) | SavedWatchConnectionError::Keychain(error) => error,
+            SavedWatchConnectionError::MissingTrust => fail("err.watch_local_pairing_missing"),
+            SavedWatchConnectionError::Receiver(error) => match error.iter_reports().find_map(|cause| {
+                cause.downcast_current_context::<SavedWatchError>()
+            }) {
+                Some(SavedWatchError::WrongWatch) => fail("err.watch_forward_mismatch"),
+                Some(SavedWatchError::TrustRequired) => fail("err.watch_verify_saved_key"),
+                Some(SavedWatchError::DeveloperMode) => fail("err.watch_dev_mode_read"),
+                None => fail("err.watch_forward_unsupported"),
+            },
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) async fn connect_saved_watch(
+    phone_id: &str,
+    expected_watch: Option<&str>,
+) -> Result<SavedWatchConnection, SavedWatchConnectionError> {
+    use isideload::sideload::watch_install::check_saved_watch;
+    use SavedWatchConnectionError as Error;
 
     let phone = crate::manual_wifi::connect_saved_phone_pinned(phone_id, &mut Default::default())
         .await
-        .map_err(|_| fail("err.watch_network_phone"))?;
-    let watch_id = paired_watch_id(&phone.provider).await?;
-    let pairing = renewal_pairing::load(phone_id, &watch_id)?
-        .ok_or_else(|| fail("err.watch_local_pairing_missing"))?;
+        .map_err(Error::Phone)?;
+    let watch_id = match expected_watch {
+        Some(id) => id.to_owned(),
+        None => paired_watch_id(&phone.provider).await.map_err(Error::Registry)?,
+    };
+    let pairing = renewal_pairing::load(phone_id, &watch_id)
+        .map_err(Error::Keychain)?
+        .ok_or(Error::MissingTrust)?;
     let status = check_saved_watch(&phone.provider, &watch_id, &pairing)
         .await
-        .map_err(|error| match error.iter_reports().find_map(|cause| {
-            cause.downcast_current_context::<SavedWatchError>()
-        }) {
-            Some(SavedWatchError::WrongWatch) => fail("err.watch_forward_mismatch"),
-            Some(SavedWatchError::TrustRequired) => fail("err.watch_verify_saved_key"),
-            Some(SavedWatchError::DeveloperMode) => fail("err.watch_dev_mode_read"),
-            None => fail("err.watch_forward_unsupported"),
-        })?;
+        .map_err(Error::Receiver)?;
     Ok(SavedWatchConnection { phone, watch_id, pairing, status })
 }
 
 #[cfg(target_os = "macos")]
 async fn check_saved_watch_over_wifi(phone_id: &str) -> Result<WatchStatus, AppError> {
-    let checked = connect_saved_watch(phone_id).await?;
+    let checked = connect_saved_watch(phone_id, None).await?;
     Ok(WatchStatus {
         name: checked.status.name,
         paired: true,

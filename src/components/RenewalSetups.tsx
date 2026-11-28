@@ -9,11 +9,12 @@ import { DeviceInfo } from "../Device";
 import { WifiRenewal } from "./WifiRenewal";
 import "./RenewalSetups.css";
 
+type MaintenanceWindow = { startMinute: number; endMinute: number };
 type Evidence = { profile_expiry: number | null; last_success: number | null; last_attempt: number | null; outcome: string | { Failed: string } };
 type Session = { stage: string; cause: string | null; httpStatus: number | null };
 type Setup = {
   id: string; displayName: string; bundleId: string; phoneName: string; phoneId: string; account: string;
-  teamId: string | null; archiveSha256: string; phoneOnly: boolean; paused: boolean; pendingInstall: boolean;
+  teamId: string | null; archiveSha256: string; phoneOnly: boolean; paused: boolean; pendingInstall: boolean; maintenanceWindow: MaintenanceWindow | null; watch: Evidence | null;
   needsConfirmation: boolean; canRecover: boolean; canRetryConnectivity: boolean; iphone: Evidence; nextAttempt: number | null; lastChecked: number | null;
   problem: string | null; accountProblem: string | null; accountSession: Session | null;
   attempt: { stage: string; session: Session | null } | null;
@@ -26,7 +27,7 @@ type DesktopStatus = { preferences: { closeToTray: boolean }; notice: string | n
 type StartupStatus = { available: boolean; enabled: boolean; verified: boolean; canEnable: boolean; canDisable: boolean; notice: string | null };
 type ActionResult = { id: string; reused: boolean; enabled: boolean };
 
-export function RenewalSetups({ device, account, installOnce }: { device: DeviceInfo | null; account: string | null; installOnce: () => Promise<void> }) {
+export function RenewalSetups({ device, account }: { device: DeviceInfo | null; account: string | null }) {
   const { t } = useTranslation();
   const { platform } = usePlatform();
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -41,6 +42,9 @@ export function RenewalSetups({ device, account, installOnce }: { device: Device
   const [detailsId, setDetailsId] = useState<string | null>(null);
   const [removeId, setRemoveId] = useState<string | null>(null);
   const [troubleshooting, setTroubleshooting] = useState(false);
+  const [paired, setPaired] = useState(false);
+  const [windowStart, setWindowStart] = useState("");
+  const [windowEnd, setWindowEnd] = useState("");
   const [anisetteServer] = useStore<string>("anisetteServer", "ani.jkcoxson.com");
   const remoteAnisetteUrl = /^https?:\/\//i.test(anisetteServer) ? anisetteServer : `https://${anisetteServer}`;
   const anisetteUrl = platform === "mac" ? "native:macos" : remoteAnisetteUrl;
@@ -85,10 +89,27 @@ export function RenewalSetups({ device, account, installOnce }: { device: Device
     const path = await open({ multiple: false, filters: [{ name: "IPA", extensions: ["ipa"] }] });
     return typeof path === "string" ? path : null;
   };
+  const minutes = (value: string) => {
+    const [hour, minute] = value.split(":").map(Number);
+    return hour * 60 + minute;
+  };
+  const displayTime = (minute: number) =>
+    `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
+  const readWindow = (start: string, end: string): MaintenanceWindow => {
+    const startMinute = minutes(start);
+    const endMinute = minutes(end);
+    if (!start || !end || (endMinute + 1440 - startMinute) % 1440 < 22) {
+      throw t("apps.paired_window_required");
+    }
+    return { startMinute, endMinute };
+  };
   const install = () => act(async () => {
     if (!device || device.connectionType !== "Network" || !account) throw t("apps.requirements");
+    const maintenanceWindow = paired ? readWindow(windowStart, windowEnd) : null;
     const appPath = await chooseIpa(); if (!appPath) return;
-    const result = await invoke<ActionResult>("install_auto_renewal", { appPath, expectedPhone: device.udid, expectedAccount: account, anisetteUrl });
+    const result = await invoke<ActionResult>("install_auto_renewal", {
+      appPath, expectedPhone: device.udid, expectedAccount: account, anisetteUrl, maintenanceWindow,
+    });
     setMessage(t(result.reused ? "apps.already_managed" : "apps.install_finished"));
   });
   const manage = (setup: Setup, action: string) => act(async () => {
@@ -114,12 +135,23 @@ export function RenewalSetups({ device, account, installOnce }: { device: Device
       <div><h2>{t("apps.title")}</h2><p className="settings-hint">{t("apps.subtitle")}</p></div>
       <div className="managed-install">
         <button className="managed-primary" disabled={disabled} onClick={() => void install()}>{t("apps.install_auto")}</button>
-        <details className="managed-menu"><summary aria-label={t("apps.more_install")}>⋯</summary><div className="managed-menu-content">
-          <button disabled={busy || host?.exitPending} onClick={event => { closeMenu(event.currentTarget); void act(installOnce); }}>{t("apps.install_once")}</button><span className="settings-hint">{t("apps.install_once_hint")}</span>
-        </div></details>
       </div>
     </div>
     <p className="settings-hint managed-consent">{t("apps.consent")}</p>
+    {platform === "mac" && <fieldset disabled={busy}>
+      <label className="renewal-check">
+        <input type="checkbox" checked={paired} onChange={event => setPaired(event.target.checked)} />
+        {t("apps.paired_option")}
+      </label>
+      {paired && <>
+        <p className="settings-hint">{t("apps.paired_window_hint")}</p>
+        <div className="action-row">
+          <label>{t("apps.paired_window_start")} <input type="time" value={windowStart} onChange={event => setWindowStart(event.target.value)} /></label>
+          <label>{t("apps.paired_window_end")} <input type="time" value={windowEnd} onChange={event => setWindowEnd(event.target.value)} /></label>
+        </div>
+      </>}
+    </fieldset>}
+
     {(!device || device.connectionType !== "Network" || !account) && <p className="settings-hint">{t("apps.requirements")}</p>}
     {host?.available === false && <p className="renewal-notice">{t("apps.unavailable")}</p>}
     <div className="managed-host">
@@ -141,12 +173,13 @@ export function RenewalSetups({ device, account, installOnce }: { device: Device
           <div className="managed-app-name"><h3>{setup.displayName || setup.bundleId}</h3><span className="managed-app-phone">{setup.phoneName}</span></div>
           <div className="managed-app-state"><span className={`managed-status ${status(setup)}`}>{t(`apps.status.${status(setup)}`)}</span>
             <span className="managed-expiry">{t(setup.pendingInstall ? "apps.previous_expiry" : "apps.expiry", { date: date(setup.iphone.profile_expiry) })}</span>
+            {setup.watch && <span className="managed-expiry">{t("apps.watch_expiry", { date: date(setup.watch.profile_expiry) })}</span>}
             {status(setup) === "waiting" && <span className="managed-expiry">{t("apps.waiting_next", { date: date(setup.nextAttempt) })}</span>}</div>
           <details className="managed-menu"><summary aria-label={t("apps.app_actions", { app: setup.displayName })}>⋯</summary><div className="managed-menu-content">
-            <button disabled={disabled || setup.needsConfirmation || setup.pendingInstall || !!setup.accountProblem || !setup.phoneOnly} onClick={event => { closeMenu(event.currentTarget); void manage(setup, "renew"); }}>{t("apps.renew")}</button>
+            <button disabled={disabled || setup.needsConfirmation || setup.pendingInstall || !!setup.accountProblem || (!setup.phoneOnly && !setup.maintenanceWindow)} onClick={event => { closeMenu(event.currentTarget); void manage(setup, "renew"); }}>{t("apps.renew")}</button>
             {setup.paused || setup.pendingInstall ? <button disabled={disabled || setup.needsConfirmation || !!setup.accountProblem} onClick={event => { closeMenu(event.currentTarget); void manage(setup, "resume"); }}>{t("apps.resume")}</button>
               : <button disabled={busy || host?.exitPending} onClick={event => { closeMenu(event.currentTarget); void act(async () => { await invoke("pause_renewal_setup", { id: setup.id }); setSnapshot(previous => previous ? { ...previous, setups: previous.setups.map(row => row.id === setup.id ? { ...row, paused: true, nextAttempt: null } : row) } : previous); setMessage(t("apps.pause_finished")); }); }}>{t("apps.pause")}</button>}
-            <button disabled={disabled || setup.needsConfirmation || setup.pendingInstall || !!setup.accountProblem || !setup.phoneOnly} onClick={event => { closeMenu(event.currentTarget); void manage(setup, "replace"); }}>{t("apps.replace")}</button>
+            <button disabled={disabled || setup.needsConfirmation || setup.pendingInstall || !!setup.accountProblem || (!setup.phoneOnly && !setup.maintenanceWindow)} onClick={event => { closeMenu(event.currentTarget); void manage(setup, "replace"); }}>{t("apps.replace")}</button>
             <button onClick={event => { closeMenu(event.currentTarget); setDetailsId(detailsId === setup.id ? null : setup.id); }}>{t("apps.details")}</button>
             <button className="managed-remove" title={setup.accountProblem && setup.canRecover ? t("apps.recover_before_remove") : undefined} disabled={busy || host?.exitPending || (!!setup.accountProblem && setup.canRecover)} onClick={event => { closeMenu(event.currentTarget); setRemoveId(setup.id); }}>{t("apps.remove")}</button>
           </div></details>
@@ -165,12 +198,32 @@ export function RenewalSetups({ device, account, installOnce }: { device: Device
           <dl>
             <dt>{t("apps.last_success")}</dt><dd>{date(setup.iphone.last_success)}</dd>
             <dt>{t("apps.next_check")}</dt><dd>{date(setup.nextAttempt)}</dd>
+
             <dt>{t("apps.account")}</dt><dd>{setup.account}</dd>
             <dt>{t("apps.bundle")}</dt><dd>{setup.bundleId}</dd>
             <dt>{t("apps.phone_id")}</dt><dd>{setup.phoneId}</dd>
             <dt>{t("apps.team")}</dt><dd>{setup.teamId ?? t("apps.unknown")}</dd>
             <dt>{t("apps.archive")}</dt><dd>{setup.archiveSha256}</dd>
           </dl>
+          {setup.maintenanceWindow && !setup.pendingInstall && !setup.needsConfirmation &&
+            <form key={`${setup.maintenanceWindow.startMinute}-${setup.maintenanceWindow.endMinute}`} onSubmit={event => {
+              event.preventDefault();
+              const fields = new FormData(event.currentTarget);
+              void act(async () => {
+                const maintenanceWindow = readWindow(String(fields.get("start") ?? ""), String(fields.get("end") ?? ""));
+                await invoke("manage_renewal_app", { id: setup.id, action: "schedule", anisetteUrl, maintenanceWindow });
+                setMessage(t("apps.paired_window_saved"));
+              });
+            }}>
+              <fieldset disabled={disabled}>
+                <legend>{t("apps.paired_window")}</legend>
+                <div className="action-row">
+                  <label>{t("apps.paired_window_start")} <input type="time" name="start" defaultValue={displayTime(setup.maintenanceWindow.startMinute)} required /></label>
+                  <label>{t("apps.paired_window_end")} <input type="time" name="end" defaultValue={displayTime(setup.maintenanceWindow.endMinute)} required /></label>
+                  <button type="submit">{t("apps.paired_window_save")}</button>
+                </div>
+              </fieldset>
+            </form>}
           {setup.attempt && <p>{t("renewal.attempt_stage")}: {t(`renewal.attempt.${setup.attempt.stage}`)}</p>}
           {(setup.accountSession ?? setup.attempt?.session) && <p>{t("renewal.session_stage_label")}: {t(`renewal.session_stage.${(setup.accountSession ?? setup.attempt?.session)?.stage}`)}{(setup.accountSession ?? setup.attempt?.session)?.cause && ` · ${t(`renewal.session_cause.${(setup.accountSession ?? setup.attempt?.session)?.cause}`)}`}</p>}
           {setup.failureEvidence && <p>{t("renewal.previous_failure")}: {safeWaiting(setup) ? t("apps.waiting_history") : t(`renewal.problem.${setup.failureEvidence.failure}`)} · {date(setup.failureEvidence.at)}</p>}

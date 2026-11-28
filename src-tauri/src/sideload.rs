@@ -150,7 +150,7 @@ async fn renew_with_saved_watch(
         stage: manual_wifi::Stage::WatchTransport,
         ..Default::default()
     };
-    let watch = crate::watch_setup::connect_saved_watch(&device.udid).await;
+    let watch = crate::watch_setup::connect_saved_watch(&device.udid, None).await;
     connection.connected = watch.as_ref().is_ok_and(|watch| watch.status.developer_mode);
     connection.watch_verified = watch.is_ok();
     if !connection.connected {
