@@ -276,30 +276,46 @@ async fn read_developer_mode(lockdown: &mut LockdownClient) -> Result<bool, AppE
 }
 
 #[cfg(target_os = "macos")]
-async fn check_saved_watch_over_wifi(phone_id: &str) -> Result<WatchStatus, AppError> {
+pub(crate) struct SavedWatchConnection {
+    pub phone: crate::manual_wifi::PhoneConnection,
+    pub watch_id: String,
+    pub pairing: PairingFile,
+    pub status: isideload::sideload::watch_install::SavedWatchStatus,
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) async fn connect_saved_watch(phone_id: &str) -> Result<SavedWatchConnection, AppError> {
+    use isideload::sideload::watch_install::{SavedWatchError, check_saved_watch};
+
     let phone = crate::manual_wifi::connect_saved_phone_pinned(phone_id, &mut Default::default())
         .await
         .map_err(|_| fail("err.watch_network_phone"))?;
-    let provider = &phone.provider;
-    let watch_id = paired_watch_id(provider).await?;
+    let watch_id = paired_watch_id(&phone.provider).await?;
     let pairing = renewal_pairing::load(phone_id, &watch_id)?
         .ok_or_else(|| fail("err.watch_local_pairing_missing"))?;
-    let port = forward(provider, LOCKDOWN, "com.apple.mobile.lockdownd").await?;
-    let checked = async {
-        let connection = connect_forwarded(provider, port).await?;
-        let mut lockdown = start_pinned_lockdown_session(connection, &pairing)
-            .await
-            .map_err(|_| fail("err.watch_verify_saved_key"))?;
-        verify_watch_target(&mut lockdown, &watch_id).await?;
-        Ok(WatchStatus {
-            name: watch_name(&mut lockdown).await,
-            paired: true,
-            developer_mode: Some(read_developer_mode(&mut lockdown).await?),
-            switch_revealed: false,
-            trust_saved: true,
-        })
-    }.await;
-    finish(checked, close_forward(provider, LOCKDOWN)).await
+    let status = check_saved_watch(&phone.provider, &watch_id, &pairing)
+        .await
+        .map_err(|error| match error.iter_reports().find_map(|cause| {
+            cause.downcast_current_context::<SavedWatchError>()
+        }) {
+            Some(SavedWatchError::WrongWatch) => fail("err.watch_forward_mismatch"),
+            Some(SavedWatchError::TrustRequired) => fail("err.watch_verify_saved_key"),
+            Some(SavedWatchError::DeveloperMode) => fail("err.watch_dev_mode_read"),
+            None => fail("err.watch_forward_unsupported"),
+        })?;
+    Ok(SavedWatchConnection { phone, watch_id, pairing, status })
+}
+
+#[cfg(target_os = "macos")]
+async fn check_saved_watch_over_wifi(phone_id: &str) -> Result<WatchStatus, AppError> {
+    let checked = connect_saved_watch(phone_id).await?;
+    Ok(WatchStatus {
+        name: checked.status.name,
+        paired: true,
+        developer_mode: Some(checked.status.developer_mode),
+        switch_revealed: false,
+        trust_saved: true,
+    })
 }
 
 async fn establish_foreground_session(

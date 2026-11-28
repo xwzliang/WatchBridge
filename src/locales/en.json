@@ -182,6 +182,8 @@
     "connected": "iPhone Wi-Fi services confirmed for this attempt: authenticated identity, AFC read and installation service lookup passed. USB fallback is disabled.",
     "not_connected": "The Wi-Fi service check did not complete.",
     "watch_connected": "The separate Watch transport connected. See the installation results below.",
+    "use_saved_watch": "Renew a paired app using saved Watch trust",
+    "saved_watch_verified": "The saved Watch key and device identity were verified.",
     "watch_not_checked": "This connection check does not verify Watch readiness, app signing or installation.",
     "connection_stage": "Last stage: {{stage}}",
     "services": "AFC read: {{afc}} · Installation service lookup: {{proxy}}",

@@ -14,6 +14,7 @@ import { Certificates } from "./pages/Certificates";
 import { Settings } from "./pages/Settings";
 import { InstallProgress, validProgress, type InstallProgressUpdate } from "./components/InstallProgress";
 import { usePlatform } from "./PlatformContext";
+import { WifiRenewal } from "./components/WifiRenewal";
 import "./App.css";
 import "./WatchBridge.css";
 
@@ -135,7 +136,12 @@ export default function App() {
             <details className="wb-details"><summary>{t("wb.usb_fail_summary")}</summary><p>{t("wb.usb_fail_body")}</p></details>
           </section>
           <div className="wb-tools"><button disabled={!account || busy !== null} onClick={() => setCertificates(true)}>{t("wb.btn_certs")}</button><button disabled={busy !== null} onClick={() => setAdvanced(!advanced)}>{advanced ? t("wb.btn_settings_hide") : t("wb.btn_settings")}</button></div>
-          {advanced && <Settings ensureSelectedDevice={() => Boolean(device)} setSelectedDevice={setDevice} platform={platform} shortcutLabel={(mac, windows) => platform === "mac" ? mac : windows} checkKeyring={checkKeyring} />}
+          {advanced && <>
+            <Settings ensureSelectedDevice={() => Boolean(device)} setSelectedDevice={setDevice} platform={platform} shortcutLabel={(mac, windows) => platform === "mac" ? mac : windows} checkKeyring={checkKeyring} />
+            {platform === "mac" && <section className="wb-card wb-step">
+              <WifiRenewal device={device} signedIn={!!account} />
+            </section>}
+          </>}
           <footer className="wb-attribution"><Trans i18nKey="wb.footer" components={{ l1: <button onClick={() => openLink("https://github.com/nab138/iloader")} />, l2: <button onClick={() => openLink("https://github.com/AndreySemjonov/iloader")} />, l3: <button onClick={() => openLink("https://github.com/oacevedo/xtool/tree/feat/experimental-watchos")} /> }} /></footer>
         </div>
       </div>

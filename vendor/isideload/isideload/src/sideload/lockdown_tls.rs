@@ -97,7 +97,6 @@ pub async fn start_pinned_lockdown_session(
     mut connection: Idevice,
     pairing: &PairingFile,
 ) -> Result<LockdownClient, Report> {
-    let config = connection_config(pairing)?;
     tokio::time::timeout(Duration::from_secs(10), async {
         let request = Dictionary::from_iter([
             ("Label", Value::String("WatchBridge".into())),
@@ -123,14 +122,25 @@ pub async fn start_pinned_lockdown_session(
         if !requires_tls(&reply) {
             bail!("Device Lockdown did not agree to an encrypted session");
         }
-        let socket = connection.get_socket().ok_or_else(|| report!("Missing Device Lockdown socket"))?;
-        let tls = TlsConnector::from(Arc::new(config))
-            .connect(ServerName::try_from("Device")?, socket)
-            .await?;
-        Ok(LockdownClient::new(Idevice::new(Box::new(tls), "WatchBridge")))
+        secure_paired_socket(connection, pairing).await.map(LockdownClient::new)
     })
     .await
     .map_err(|_| SideloadError::IdeviceError(idevice::IdeviceError::Timeout))?
+}
+
+/// Upgrade a service socket that already requested TLS, using the saved device key.
+pub(super) async fn secure_paired_socket(
+    connection: Idevice,
+    pairing: &PairingFile,
+) -> Result<Idevice, Report> {
+    let config = connection_config(pairing)?;
+    let socket = connection
+        .get_socket()
+        .ok_or_else(|| report!("Missing paired device socket"))?;
+    let tls = TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from("Device")?, socket)
+        .await?;
+    Ok(Idevice::new(Box::new(tls), "WatchBridge"))
 }
 
 #[cfg(test)]

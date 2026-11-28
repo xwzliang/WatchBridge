@@ -350,9 +350,15 @@ fn validate_profile(
     Ok(())
 }
 
-fn validate_signed_bundle(bundle: &Bundle, job: &Enrollment, now: i64) -> Result<(), Failure> {
-    let (main_path, main_id) = job
-        .archive
+pub(crate) fn validate_signed_bundle(
+    bundle: &Bundle,
+    original: &archive::ArchiveIdentity,
+    team_id: &str,
+    phone_id: &str,
+    watch_id: Option<&str>,
+    now: i64,
+) -> Result<(), Failure> {
+    let (main_path, main_id) = original
         .bundles
         .iter()
         .find(|(path, _)| path.split('/').count() == 3)
@@ -361,10 +367,10 @@ fn validate_signed_bundle(bundle: &Bundle, job: &Enrollment, now: i64) -> Result
         .strip_suffix("Info.plist")
         .ok_or(Failure::ArchiveChanged)?;
     let observed = bundle.collect_app_id_bundles();
-    if observed.len() != job.archive.bundles.len() {
+    if observed.len() != original.bundles.len() {
         return Err(Failure::ArchiveChanged);
     }
-    for (path, original_id) in &job.archive.bundles {
+    for (path, original_id) in &original.bundles {
         let relative = path
             .strip_prefix(main_root)
             .and_then(|path| path.strip_suffix("Info.plist"))
@@ -378,20 +384,20 @@ fn validate_signed_bundle(bundle: &Bundle, job: &Enrollment, now: i64) -> Result
             .strip_prefix(main_id)
             .filter(|suffix| suffix.is_empty() || suffix.starts_with('.'))
             .ok_or(Failure::ArchiveChanged)?;
-        let expected_id = format!("{main_id}.{}{suffix}", job.team_id);
+        let expected_id = format!("{main_id}.{team_id}{suffix}");
         if signed.bundle_identifier() != Some(expected_id.as_str()) {
             return Err(Failure::ArchiveChanged);
         }
         let device = if path.split('/').any(|part| part == "Watch") {
-            job.watch_id.as_deref().ok_or(Failure::WrongDevice)?
+            watch_id.ok_or(Failure::WrongDevice)?
         } else {
-            &job.phone_id
+            phone_id
         };
         let bytes = std::fs::read(signed.bundle_dir.join("embedded.mobileprovision"))
             .map_err(|_| Failure::Signing)?;
         let profile =
             apple_codesign::ProvisioningProfile::parse(&bytes).map_err(|_| Failure::Signing)?;
-        validate_profile(profile.plist(), &expected_id, &job.team_id, device, now)?;
+        validate_profile(profile.plist(), &expected_id, team_id, device, now)?;
     }
     Ok(())
 }
@@ -488,7 +494,10 @@ impl Backend for LiveBackend {
         .map_err(|error| classify(&error, Failure::Signing))?;
         let bundle =
             Bundle::new(path.clone()).map_err(|error| classify(&error, Failure::Signing))?;
-        validate_signed_bundle(&bundle, job, chrono::Utc::now().timestamp())?;
+        validate_signed_bundle(
+            &bundle, &job.archive, &job.team_id, &job.phone_id,
+            job.watch_id.as_deref(), chrono::Utc::now().timestamp(),
+        )?;
         if bundle.watch_apps().is_empty() == job.archive.has_watch {
             return Err(Failure::ArchiveChanged);
         }

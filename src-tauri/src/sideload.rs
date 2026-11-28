@@ -89,7 +89,7 @@ pub async fn sideload(
         device_state,
         sideloader_state,
         app_path,
-        false,
+        SideloadRoute::General,
         &mut RenewalReport::default(),
         &|_| {},
     )
@@ -104,6 +104,7 @@ pub async fn renew_wifi(
     device_state: State<'_, DeviceInfoMutex>,
     sideloader_state: State<'_, SideloaderMutex>,
     app_path: String,
+    saved_watch: Option<bool>,
 ) -> Result<RenewalReport, AppError> {
     let mut report = RenewalReport::default();
     if let Err(error) = Box::pin(sideload_with_report(
@@ -111,7 +112,11 @@ pub async fn renew_wifi(
         device_state,
         sideloader_state,
         app_path,
-        true,
+        if saved_watch.unwrap_or(false) {
+            SideloadRoute::SavedWatchWifi
+        } else {
+            SideloadRoute::Wifi
+        },
         &mut report,
         &|_| {},
     ))
@@ -123,12 +128,106 @@ pub async fn renew_wifi(
     Ok(report)
 }
 
+#[cfg(target_os = "macos")]
+async fn renew_with_saved_watch(
+    device: &crate::device::DeviceInfo,
+    original: &manual_wifi::Original,
+    sideloader: &mut SideloaderGuard<'_>,
+    report: &mut RenewalReport,
+    observer: &ProgressObserver<'_>,
+) -> Result<Option<SpecialApp>, AppError> {
+    use isideload::sideload::watch_install::install_saved_watch_apps;
+
+    if !original.has_watch() {
+        report.problem = Some(RenewalProblem::LocalFiles);
+        return Err(AppError::Misc("err.install_no_watch_app".into()));
+    }
+    let source = original.path();
+    let archive = crate::renewal::archive::inspect(&source)
+        .map_err(|_| AppError::Misc("Unable to verify the original IPA".into()))?;
+    let mut connection = manual_wifi::CheckReport {
+        transport: Some("appleDaemonNetwork"),
+        stage: manual_wifi::Stage::WatchTransport,
+        ..Default::default()
+    };
+    let watch = crate::watch_setup::connect_saved_watch(&device.udid).await;
+    connection.connected = watch.as_ref().is_ok_and(|watch| watch.status.developer_mode);
+    connection.watch_verified = watch.is_ok();
+    if !connection.connected {
+        connection.problem = Some(manual_wifi::Problem::WatchTransportUnavailable);
+    }
+    report.wifi_connected = connection.connected;
+    report.connection = Some(connection);
+    let watch = watch?;
+    if !watch.status.developer_mode {
+        return Err(AppError::Misc("err.watch_dev_mode_read".into()));
+    }
+    report.signing = StepResult::Failed;
+    sideloader.require_existing_certificate().map_err(|_| {
+        AppError::ManualSigning(manual_signing::Detail::policy_unavailable())
+    })?;
+    let signer = sideloader.get_mut();
+    let team = manual_signing::result(SigningStage::TeamLookup, signer.get_team().await)?;
+    let developer = signer.get_dev_session();
+    manual_signing::result(
+        SigningStage::DeviceRegistration,
+        developer.ensure_device_registered(&team, &device.name, &device.udid, None::<DeveloperDeviceType>).await,
+    )?;
+    manual_signing::result(
+        SigningStage::DeviceRegistration,
+        developer.ensure_device_registered(&team, &watch.status.name, &watch.watch_id, Some(DeveloperDeviceType::Watchos)).await,
+    )?;
+    observer(InstallProgress::stage(InstallStage::Signing));
+    let team_id = team.team_id.clone();
+    let (path, special) = manual_signing::result(
+        SigningStage::SignApp,
+        signer.sign_app(
+            source, Some(team), false,
+            None::<fn(f32) -> std::future::Ready<()>>,
+        ).await,
+    )?;
+    let result: Result<(), AppError> = async {
+        let signed = Bundle::new(path.clone())?;
+        crate::renewal::live::validate_signed_bundle(
+            &signed, &archive, &team_id, &device.udid,
+            Some(&watch.watch_id), chrono::Utc::now().timestamp(),
+        ).map_err(|_| AppError::Misc("Signed profiles did not cover both selected devices".into()))?;
+        report.signing = StepResult::Signed;
+        manual_wifi::install_checked(true, !signed.watch_apps().is_empty(), || async {
+            report.record_profiles(&signed);
+            report.iphone = StepResult::Failed;
+            observer(InstallProgress::stage(InstallStage::PhoneInstall));
+            crate::manual_install::install(&watch.phone.provider, &path).await?;
+            report.iphone = StepResult::Installed;
+            report.watch = StepResult::Failed;
+            install_saved_watch_apps(
+                &watch.phone.provider, &watch.watch_id, &watch.pairing,
+                signed.watch_apps(), observer,
+            ).await?;
+            report.watch = StepResult::Installed;
+            Ok(())
+        }).await
+    }.await;
+    if tokio::fs::remove_dir_all(&path).await.is_err() {
+        warn!("Could not remove a temporary signed bundle");
+    }
+    result?;
+    Ok(special)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SideloadRoute {
+    General,
+    Wifi,
+    SavedWatchWifi,
+}
+
 async fn sideload_with_report(
     handle: &AppHandle,
     device_state: State<'_, DeviceInfoMutex>,
     sideloader_state: State<'_, SideloaderMutex>,
     app_path: String,
-    wifi_only: bool,
+    route: SideloadRoute,
     report: &mut RenewalReport,
     observer: &ProgressObserver<'_>,
 ) -> Result<Option<SpecialApp>, AppError> {
@@ -147,7 +246,7 @@ async fn sideload_with_report(
         }
     };
 
-    if wifi_only {
+    if route != SideloadRoute::General {
         if device.info.connection_type != "Network" {
             report.problem = Some(RenewalProblem::WifiRequired);
             return Err(AppError::Misc(
@@ -168,6 +267,14 @@ async fn sideload_with_report(
         // Snapshot the chosen original before routing/signing so replacing the
         // source path cannot introduce or remove Watch content mid-operation.
         let original = manual_wifi::Original::retain(std::path::Path::new(&app_path), &directory)?;
+        if route == SideloadRoute::SavedWatchWifi {
+            #[cfg(target_os = "macos")]
+            return Box::pin(renew_with_saved_watch(
+                &device.info, &original, &mut sideloader, report, observer,
+            )).await;
+            #[cfg(not(target_os = "macos"))]
+            return Err(AppError::Misc("Saved Watch renewal requires macOS.".into()));
+        }
         let mut connection = manual_wifi::CheckReport::default();
         let transport_result = manual_wifi::route(
             original.has_watch(),
@@ -373,7 +480,7 @@ pub async fn watch_sideload_operation(
         device_state,
         sideloader_state,
         original.path().to_string_lossy().into_owned(),
-        false,
+        SideloadRoute::General,
         &mut RenewalReport::default(),
         &|update| reporter.emit(update),
     )).await)?;

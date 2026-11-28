@@ -9,6 +9,8 @@ automatic Watch renewal is not supported.
 
 With the iPhone connected by USB, select **Keep this Watch’s trust in the Mac Keychain when pairing** before pairing. Set up Wi-Fi for the iPhone, select its **Network** entry and choose **Check again** in the Watch preparation section. The check verifies the saved iPhone and Watch keys, confirms a single paired Watch and reads its device identity and Developer Mode state. It does not start a new pairing or install an app.
 
+For a foreground paired renewal, open **Settings and logs**, select the iPhone's Network entry, and enable **Renew a paired app using saved Watch trust**. Choose the original paired IPA. This path checks both device keys before signing, reuses the existing certificate, and reports the phone and Watch installation results separately. Run the first check and renewal while the devices are unlocked and the Watch alarm is idle. Hardware validation is still pending.
+
 ## Set up an app
 
 1. Connect the phone by USB, select it and accept any Trust prompt on the phone.

@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
 import { DeviceInfo } from "../Device";
+import { usePlatform } from "../PlatformContext";
 
 type ConnectionReport = {
   connected: boolean;
@@ -11,7 +12,7 @@ type ConnectionReport = {
   problem: string | null;
   afcRead: boolean;
   installationProxyRead: boolean;
-  watchVerified: false;
+  watchVerified: boolean;
 };
 
 function ConnectionDetails({ report }: { report: ConnectionReport }) {
@@ -22,7 +23,7 @@ function ConnectionDetails({ report }: { report: ConnectionReport }) {
     <p>{t("wifi.connection_stage", { stage: t(`wifi.stage.${report.stage}`) })}</p>
     {report.problem && <p>{t(`wifi.connection_problem.${report.problem}`)}</p>}
     <p>{t("wifi.services", { afc: t(report.afcRead ? "wifi.checked" : "wifi.not_checked"), proxy: t(report.installationProxyRead ? "wifi.checked" : "wifi.not_checked") })}</p>
-    <p>{t("wifi.watch_not_checked")}</p>
+    <p>{t(report.watchVerified ? "wifi.saved_watch_verified" : "wifi.watch_not_checked")}</p>
     <button onClick={() => navigator.clipboard.writeText(JSON.stringify(report, null, 2)).catch(() => {})}>{t("wifi.copy_report")}</button>
   </div>;
 }
@@ -43,6 +44,8 @@ type Report = {
 
 export function WifiRenewal({ device, signedIn }: { device: DeviceInfo | null; signedIn: boolean }) {
   const { t } = useTranslation();
+  const { platform } = usePlatform();
+  const [savedWatch, setSavedWatch] = useState(false);
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<Report | null>(null);
   const [connection, setConnection] = useState<ConnectionReport | null>(null);
@@ -52,7 +55,7 @@ export function WifiRenewal({ device, signedIn }: { device: DeviceInfo | null; s
   const direct = device?.connectionType === "Network";
   useEffect(() => {
     request.current += 1;
-    setConnection(null); setReport(null); setFailed(false); setBusy(false);
+    setConnection(null); setReport(null); setFailed(false); setBusy(false); setSavedWatch(false);
   }, [device?.udid, device?.id, device?.connectionType]);
   const date = (value: number | null) => value === null ? t("wifi.unknown") : new Date(value * 1000).toLocaleString();
 
@@ -60,6 +63,11 @@ export function WifiRenewal({ device, signedIn }: { device: DeviceInfo | null; s
     <h2>{t("wifi.title")}</h2>
     <p className="settings-hint">{t("wifi.instructions")}</p>
     {!direct && <p>{t("wifi.select_direct")}</p>}
+    {platform === "mac" && <label>
+      <input type="checkbox" checked={savedWatch} disabled={busy || !direct}
+        onChange={event => setSavedWatch(event.target.checked)} />
+      {t("wifi.use_saved_watch")}
+    </label>}
     <div className="action-row">
       <button disabled={busy || !direct} onClick={async () => {
         const current = ++request.current;
@@ -77,7 +85,7 @@ export function WifiRenewal({ device, signedIn }: { device: DeviceInfo | null; s
         try {
           const path = await open({ multiple: false, filters: [{ name: "IPA", extensions: ["ipa"] }] });
           if (!path || request.current !== current) return;
-          const result = await invoke<Report>("renew_wifi", { appPath: path });
+          const result = await invoke<Report>("renew_wifi", { appPath: path, savedWatch });
           if (request.current === current) setReport(result);
         } catch { if (request.current === current) setFailed(true); }
         finally { if (request.current === current) setBusy(false); }

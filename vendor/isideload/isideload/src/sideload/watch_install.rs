@@ -34,8 +34,10 @@ const WATCH_INSTALL_MAX_RETRY_DELAY_MS: u64 = 2500;
 /// install waiting forever.
 const WATCH_RESPONSE_TIMEOUT: Duration = Duration::from_secs(180);
 mod policy;
+mod saved;
 mod uncapped;
 use policy::*;
+pub use saved::{SavedWatchError, SavedWatchStatus, check_saved_watch, install_saved_watch_apps};
 
 const CENTRAL_DIRECTORY_HEADER: &[u8] = &[0x50, 0x4b, 0x01, 0x02];
 const ZIP_EXTRA: &[u8] = &[
@@ -162,6 +164,7 @@ async fn install_watch_apps_once(
                 &mut watch_lockdown,
                 &watch_pairing,
                 legacy,
+                false,
                 watch_app,
                 progress_callback,
                 &positioned,
@@ -462,6 +465,7 @@ async fn install_watch_app_with_retry(
     watch_lockdown: &mut LockdownClient,
     watch_pairing: &PairingFile,
     legacy: bool,
+    pin_service_key: bool,
     watch_app: &Bundle,
     progress_callback: &(impl Fn(u64) + Send + Sync),
     observer: &ProgressObserver<'_>,
@@ -478,6 +482,7 @@ async fn install_watch_app_with_retry(
             watch_lockdown,
             watch_pairing,
             legacy,
+            pin_service_key,
             watch_app,
             progress_callback,
             observer,
@@ -585,6 +590,7 @@ async fn install_watch_app_zip_conduit(
     watch_lockdown: &mut LockdownClient,
     watch_pairing: &PairingFile,
     legacy: bool,
+    pin_service_key: bool,
     watch_app: &Bundle,
     progress_callback: &(impl Fn(u64) + Send + Sync),
     observer: &ProgressObserver<'_>,
@@ -611,7 +617,13 @@ async fn install_watch_app_zip_conduit(
             connect_forwarded_watch_port(device_provider, forwarded_port, "streaming_zip_conduit")
                 .await?;
 
-        if ssl {
+        if ssl && pin_service_key {
+            connection = bounded_operation(crate::sideload::lockdown_tls::secure_paired_socket(
+                connection, watch_pairing,
+            ))
+            .await
+            .context("Failed to prove Watch identity for the installation service")?;
+        } else if ssl {
             watch_step(connection.start_session(watch_pairing, legacy))
                 .await
                 .context("Failed to secure Apple Watch streaming_zip_conduit connection")?;
