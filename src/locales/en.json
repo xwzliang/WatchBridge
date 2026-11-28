@@ -109,6 +109,8 @@
     "troubleshooting": "Wi-Fi troubleshooting",
     "install_once_hint": "For USB, Watch packages or a one-time install.",
     "recover_before_remove": "Recover this account from View details before removing its failing app.",
+    "macos_startup": "Open WatchBridge when I log in to this Mac",
+    "macos_startup_hint": "macOS opens WatchBridge after login. Renewal still follows the saved pause and maintenance settings.",
     "startup": "Start WatchBridge in the tray when I sign in to Windows",
     "startup_hint": "Uses this copy of WatchBridge. Your renewal and pause settings stay unchanged. Windows may delay startup; check Windows Startup settings if it does not start.",
     "startup_read_failed": "Windows startup status could not be read. Other renewal controls remain available.",

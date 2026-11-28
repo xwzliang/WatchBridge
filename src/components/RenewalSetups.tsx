@@ -76,7 +76,14 @@ export function RenewalSetups({ device, account }: { device: DeviceInfo | null; 
   useEffect(() => {
     mounted.current = true; void refresh();
     const changed = listen("renewal-changed", () => { void refresh(); });
-    return () => { mounted.current = false; request.current += 1; void changed.then(stop => stop()); };
+    const focused = () => { void refresh(); };
+    window.addEventListener("focus", focused);
+    return () => {
+      mounted.current = false;
+      request.current += 1;
+      window.removeEventListener("focus", focused);
+      void changed.then(stop => stop());
+    };
   }, [refresh]);
   const act = async (action: () => Promise<unknown>, control = false) => {
     const setWorking = control ? setControlBusy : setBusy;
@@ -239,8 +246,8 @@ export function RenewalSetups({ device, account }: { device: DeviceInfo | null; 
       <p className="settings-hint">{t(desktop?.preferences.closeToTray ? "renewal.tray_enabled_hint" : "renewal.tray_disabled_hint")}</p>
       <label className="renewal-check"><input type="checkbox" checked={startup?.enabled ?? false}
         disabled={controlBusy || !startup?.available || !host?.available || host.exitPending || !(startup.enabled ? startup.canDisable : startup.canEnable)}
-        onChange={event => { const enabled = event.target.checked; void act(() => invoke("configure_renewal_startup", { enabled }), true); }} />{t("apps.startup")}</label>
-      <p className="settings-hint">{t("apps.startup_hint")}</p>
+        onChange={event => { const enabled = event.target.checked; void act(() => invoke("configure_renewal_startup", { enabled }), true); }} />{t(platform === "mac" ? "apps.macos_startup" : "apps.startup")}</label>
+      <p className="settings-hint">{t(platform === "mac" ? "apps.macos_startup_hint" : "apps.startup_hint")}</p>
       {startup?.notice && <p role="status">{startup.notice}</p>}
       {host?.notice && <p>{host.notice}</p>}{desktop?.notice && <p>{desktop.notice}</p>}
       <button onClick={() => setTroubleshooting(!troubleshooting)}>{t("apps.troubleshooting")}</button>

@@ -62,12 +62,18 @@ verification, rate limiting, certificate or trust problems stop unattended work.
 An interrupted or submitted installation is not automatically replayed. Review
 the app's details and the actual installed app before using recovery controls.
 
-## Tray and Windows startup
+## Tray and login startup
 
 Under **Renewal settings and troubleshooting**, choose whether closing the
 window keeps iLoader in the tray. Without that preference, closing exits after
 active work settles. Minimizing uses the taskbar. The tray offers Open, Pause /
 Resume and Quit; Quit waits for active work.
+
+On macOS 13 and later, choose **Open WatchBridge when I log in to this Mac**
+in the renewal settings. Use a writable copy of the app, since a disk image may
+be ejected. macOS opens the regular WatchBridge window on login. If approval
+is required, use **System Settings → General → Login Items & Extensions**.
+The startup setting preserves the saved per-app pause and maintenance limits.
 
 **Start iLoader in the tray when I sign in to Windows** is a separate opt-in.
 It registers this copy of iLoader, so use a stable location for the executable.

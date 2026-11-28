@@ -2678,6 +2678,7 @@ name = "iloader"
 version = "0.1.8"
 dependencies = [
  "apple-codesign",
+ "cc",
  "chrono",
  "futures",
  "idevice",

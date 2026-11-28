@@ -1,4 +1,4 @@
-//! Explicit Windows logon consent and owned registration, independent of renewal admission.
+//! Login startup registration stays independent of renewal admission.
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -291,6 +291,8 @@ pub(crate) fn current_command() -> Result<String, String> {
         &roots,
     )
 }
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

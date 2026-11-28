@@ -240,6 +240,7 @@ pub async fn configure_renewal_desktop(app: AppHandle, close_to_tray: bool) -> R
     rx.await
         .map_err(|_| "Desktop preference update did not complete")?
 }
+#[cfg(not(target_os = "macos"))]
 fn startup_context(app: &AppHandle) -> Result<super::startup::Startup, String> {
     let directory = app
         .path()
@@ -254,8 +255,11 @@ fn startup_context(app: &AppHandle) -> Result<super::startup::Startup, String> {
     ))
 }
 #[tauri::command]
-pub(crate) fn renewal_startup_status(app: AppHandle) -> super::startup::Status {
-    match startup_context(&app) {
+pub(crate) fn renewal_startup_status(_app: AppHandle) -> super::startup::Status {
+    #[cfg(target_os = "macos")]
+    return super::startup::macos::snapshot();
+    #[cfg(not(target_os = "macos"))]
+    match startup_context(&_app) {
         Ok(startup) => startup.snapshot(&mut super::startup::NativeRegistry),
         Err(error) => super::startup::Status {
             notice: Some(error),
@@ -276,7 +280,10 @@ pub async fn configure_renewal_startup(app: AppHandle, enabled: bool) -> Result<
                     .into(),
             )
         } else {
-            startup_context(&ui).and_then(|startup| {
+            #[cfg(target_os = "macos")]
+            let result = super::startup::macos::configure(enabled);
+            #[cfg(not(target_os = "macos"))]
+            let result = startup_context(&ui).and_then(|startup| {
                 ui.state::<DesktopState>()
                     .0
                     .lock()
@@ -287,7 +294,8 @@ pub async fn configure_renewal_startup(app: AppHandle, enabled: bool) -> Result<
                         enabled,
                         &mut NativeSurface(&ui),
                     )
-            })
+            });
+            result
         };
         if let Err(message) = &result {
             report(&ui, message.clone());
@@ -295,9 +303,9 @@ pub async fn configure_renewal_startup(app: AppHandle, enabled: bool) -> Result<
         let _ = ui.emit("renewal-changed", ());
         let _ = tx.send(result);
     })
-    .map_err(|_| "Unable to update Windows startup")?;
+    .map_err(|_| "Unable to update login startup")?;
     rx.await
-        .map_err(|_| "Windows startup update did not finish")?
+        .map_err(|_| "Login startup update did not finish")?
 }
 #[tauri::command]
 pub fn renewal_host_status(host: tauri::State<'_, Host>) -> Status {
@@ -353,23 +361,27 @@ pub(crate) fn initialize(app: &AppHandle) -> Result<(), String> {
     if let Err(message) = sync_tray(app) {
         report(app, message);
     }
-    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
-    let startup = startup_context(app)?;
-    let result = app
-        .state::<DesktopState>()
-        .0
-        .lock()
-        .unwrap()
-        .launch_startup(
-            &startup,
-            &mut super::startup::NativeRegistry,
-            &args,
-            app.state::<Host>().snapshot().available,
-            &mut NativeSurface(app),
-        );
-    if let Err(message) = result {
-        report(app, message);
+    // macOS opens the main app normally, including when launched at login.
+    #[cfg(not(target_os = "macos"))]
+    {
+        let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+        let startup = startup_context(app)?;
+        let result = app
+            .state::<DesktopState>()
+            .0
+            .lock()
+            .unwrap()
+            .launch_startup(
+                &startup,
+                &mut super::startup::NativeRegistry,
+                &args,
+                app.state::<Host>().snapshot().available,
+                &mut NativeSurface(app),
+            );
+        if let Err(message) = result {
+            report(app, message);
+        }
+        // Only the verified explicit startup argument may hide; normal launch stays visible.
     }
-    // Only the verified explicit startup argument may hide; normal launch stays visible.
     Ok(())
 }
