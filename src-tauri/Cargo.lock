@@ -2708,6 +2708,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "winreg",
+ "zeroize",
  "zip 9.0.5",
 ]
 
@@ -2798,6 +2799,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "cbc 0.2.1",
+ "cc",
  "futures",
  "futures-util",
  "hex",

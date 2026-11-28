@@ -271,19 +271,10 @@ impl Drop for Host {
 }
 
 fn validate_settings(settings: &Settings) -> Result<(), String> {
-    let url = reqwest::Url::parse(&settings.anisette_url)
-        .map_err(|_| "Choose a valid HTTPS anisette server")?;
     if settings.pilot_version != 1 || settings.start_at_login {
         return Err("These renewal settings are not supported; turn automatic renewal off and on again".into());
     }
-    if url.scheme() != "https"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err("Choose an HTTPS anisette server without embedded credentials".into());
-    }
+    crate::account::renewal_anisette_setting(&settings.anisette_url)?;
     Ok(())
 }
 fn commit_settings(

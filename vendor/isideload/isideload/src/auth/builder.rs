@@ -5,7 +5,7 @@ use tokio::sync::RwLock;
 
 use crate::anisette::AnisetteClientInfo;
 use crate::{
-    anisette::{AnisetteDataGenerator, AnisetteProvider, remote_v3::RemoteV3AnisetteProvider},
+    anisette::{AnisetteDataGenerator, AnisetteProvider},
     auth::apple_account::{AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse},
 };
 
@@ -81,7 +81,10 @@ impl AppleAccountBuilder {
         let anisette_generator = match self.anisette_generator {
             Some(generator) => generator,
             None => {
-                let provider = RemoteV3AnisetteProvider::default()?;
+                #[cfg(target_os = "macos")]
+                let provider = crate::anisette::macos::MacOsAnisette;
+                #[cfg(not(target_os = "macos"))]
+                let provider = crate::anisette::remote_v3::RemoteV3AnisetteProvider::default()?;
                 AnisetteDataGenerator::new(Arc::new(RwLock::new(provider)))
             }
         };

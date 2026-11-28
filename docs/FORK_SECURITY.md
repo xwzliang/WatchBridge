@@ -1,10 +1,10 @@
 # Fork security changes
 
-The fork uses its own application identifier and system Keychain service. It requires Keychain for signing-state storage, clears the password field after each attempt, and enables a Content Security Policy for bundled webview assets and Tauri IPC. The authentication logs leave out trusted phone numbers and raw response bodies from the trusted-device verification parser. The macOS build's remote anisette endpoints require HTTPS and do not follow redirects. Explicit IP loopback HTTP remains available for a local service.
+The fork uses its own application identifier and system Keychain service. When you enable Save Credentials, it stores your Apple Account password in the Mac's Keychain so the renewal helper can sign in again. The app clears the password field after each attempt, keeps saved signing state in Keychain, and restricts bundled webview assets and Tauri IPC with a Content Security Policy.
 
-The Apple authentication path uses SRP with Apple and the desktop release leaves TLS verification enabled. Anisette runs separately and receives a generated identifier and provisioning material from this app. The Apple password is passed into the local desktop backend and can be stored by user choice in Keychain. This remains a third-party client with dependencies and external services.
+On macOS, both interactive sign-in and renewal obtain device authentication headers from the Mac's Apple system framework (AOSKit). The framework call receives no account name or password. The app uses SRP to send password-derived proofs directly to Apple. Its macOS account client accepts only explicitly allowed Apple hosts over verified HTTPS and disables redirects and proxy routing. It uses the local framework even if an earlier settings file named a hosted service. AOSKit is a private framework, so changes to macOS or Apple's servers can prevent sign-in. The Windows and Linux builds still use hosted anisette.
 
-The Bun lock and Cargo lock update dependencies involved in the desktop TLS path, SRP, IPA packaging and the frontend build. Review future advisory scans against the actual target dependency graph. Public registry advisory scans cover known findings in those registries and do not validate the separately sourced signing dependency, the remote anisette server or a live account sign-in.
+The Bun lock and Cargo lock update dependencies involved in the desktop TLS path, SRP, IPA packaging and the frontend build. Public registry advisory scans cover known findings in those registries. They do not cover the separately sourced signing dependency or verify a live sign-in.
 
 For a local macOS build, verify the revision, use the locked dependencies and run:
 

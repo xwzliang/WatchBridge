@@ -1,7 +1,6 @@
 use super::middleware::WasmProxyMiddleware;
 use plist::Dictionary;
 use plist_macro::plist_to_xml_string;
-use plist_macro::pretty_print_dictionary;
 #[cfg(not(feature = "wasm"))]
 use reqwest::Certificate;
 use reqwest::{
@@ -29,6 +28,40 @@ pub struct GrandSlam {
     fallback_client_info: Option<AnisetteClientInfo>,
     fallback_used: AtomicBool,
     url_bag: Dictionary,
+}
+
+#[cfg(target_os = "macos")]
+struct AppleOnly;
+
+#[cfg(target_os = "macos")]
+impl AppleOnly {
+    fn permitted(url: &reqwest::Url) -> bool {
+        url.scheme() == "https"
+            && matches!(url.host_str(), Some("gsa.apple.com" | "developerservices2.apple.com" |
+                "developer.apple.com" | "idmsa.apple.com" | "appleid.apple.com"))
+            && url.port_or_known_default() == Some(443)
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.fragment().is_none()
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[async_trait::async_trait]
+impl reqwest_middleware::Middleware for AppleOnly {
+    async fn handle(
+        &self,
+        request: reqwest::Request,
+        extensions: &mut http::Extensions,
+        next: reqwest_middleware::Next<'_>,
+    ) -> reqwest_middleware::Result<reqwest::Response> {
+        if !Self::permitted(request.url()) {
+            return Err(reqwest_middleware::Error::middleware(std::io::Error::other(
+                "Apple Account requests require an approved Apple HTTPS endpoint",
+            )));
+        }
+        next.run(request, extensions).await
+    }
 }
 
 impl GrandSlam {
@@ -208,17 +241,13 @@ impl GrandSlam {
             .context("Failed to read grandslam response as text")?;
 
         let dict: Dictionary = plist::from_bytes(resp.as_bytes())
-            .context("Failed to parse grandslam response plist")
-            .attach_with(|| resp.clone())?;
+            .context("Failed to parse grandslam response plist")?;
 
         let response_plist = dict
             .get("Response")
             .and_then(|v| v.as_dictionary())
             .cloned()
-            .ok_or_else(|| {
-                report!("grandslam response missing 'Response'")
-                    .attach(pretty_print_dictionary(&dict))
-            })?;
+            .ok_or_else(|| report!("grandslam response missing 'Response'"))?;
 
         // On -23782, Apple rejected the server-reported identity for this
         // account: switch to the fallback once and resend the request.
@@ -294,18 +323,29 @@ impl GrandSlam {
     ) -> Result<reqwest_middleware::ClientWithMiddleware, Report> {
         #[cfg(not(feature = "wasm"))]
         let cert = Certificate::from_der(APPLE_ROOT)?;
+        #[cfg(target_os = "macos")]
+        if debug || proxy_url.is_some() {
+            bail!("Apple Account requests on macOS require verified, direct TLS");
+        }
+
         #[cfg(not(feature = "wasm"))]
         let client = ClientBuilder::new()
             .add_root_certificate(cert)
             .http1_title_case_headers()
             .danger_accept_invalid_certs(debug)
-            .connection_verbose(debug)
-            // .pool_max_idle_per_host(0)
-            .build()?;
+            .connection_verbose(debug);
         #[cfg(feature = "wasm")]
-        let client = ClientBuilder::new().build()?;
+        let client = ClientBuilder::new();
+        #[cfg(target_os = "macos")]
+        let client = client
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .https_only(true)
+            .pool_max_idle_per_host(0);
 
-        let builder = MwClientBuilder::new(client);
+        let builder = MwClientBuilder::new(client.build()?);
+        #[cfg(target_os = "macos")]
+        let builder = builder.with(AppleOnly);
         let builder = if let Some(proxy_url) = proxy_url {
             builder.with(WasmProxyMiddleware::new(proxy_url))
         } else {
@@ -377,5 +417,45 @@ mod tests {
             plist::Value::Integer(ERROR_STALE_CLIENT_IDENTITY.into()),
         );
         assert!(is_stale_identity_rejection(&response));
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_network_tests {
+    use super::*;
+
+    #[test]
+    fn apple_destinations_require_exact_hosts_and_direct_https() {
+        for target in [
+            "https://gsa.apple.com/grandslam/GsService2",
+            "https://developerservices2.apple.com/services/QH65B2/listTeams.action?clientId=client",
+        ] {
+            assert!(AppleOnly::permitted(&reqwest::Url::parse(target).unwrap()));
+        }
+        for target in [
+            "http://gsa.apple.com",
+            "https://gsa.apple.com.example.com",
+            "https://apple.com.example.com",
+            "https://apple.com@gsa.apple.com",
+            "https://gsa.apple.com:8080",
+            "https://gsa.apple.com/#fragment",
+            "https://127.0.0.1",
+        ] {
+            assert!(!AppleOnly::permitted(&reqwest::Url::parse(target).unwrap()));
+        }
+    }
+
+    #[tokio::test]
+    async fn account_client_rejects_an_external_recipient_without_sending() {
+        let client = GrandSlam::build_reqwest_client(false, None).unwrap();
+        let error = client
+            .post("https://example.invalid/")
+            .body("synthetic proof")
+            .send()
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("approved Apple HTTPS endpoint"));
+        assert!(GrandSlam::build_reqwest_client(true, None).is_err());
+        assert!(GrandSlam::build_reqwest_client(false, Some("http://127.0.0.1:3128".into())).is_err());
     }
 }

@@ -11,7 +11,6 @@ use crate::{
     sideload::{SideloaderGuard, SideloaderMutex},
 };
 use isideload::{
-    anisette::remote_v3::RemoteV3AnisetteProvider,
     auth::apple_account::AppleAccount,
     dev::{
         developer_session::DeveloperSession,
@@ -139,20 +138,10 @@ pub struct LiveBackend {
 
 impl LiveBackend {
     fn new(directory: PathBuf, anisette_url: &str) -> Result<Self, String> {
-        let url = reqwest::Url::parse(anisette_url).map_err(|_| "Invalid anisette URL")?;
-        if url.scheme() != "https"
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return Err(
-                "Background anisette requires HTTPS without credentials, query or fragment".into(),
-            );
-        }
+        let anisette_url = crate::account::renewal_anisette_setting(anisette_url)?;
         Ok(Self {
             directory,
-            anisette_url: url.to_string(),
+            anisette_url,
             job: None,
             prepared: None,
             connection: None,

@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "WatchBridge (local build)",
+        "title": "WatchBridge (local Apple sign-in)",
         "width": 1120,
         "height": 820,
         "minHeight": 500,

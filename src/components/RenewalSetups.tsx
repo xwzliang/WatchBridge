@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
 import { useStore } from "../StoreContext";
+import { usePlatform } from "../PlatformContext";
 import { DeviceInfo } from "../Device";
 import { WifiRenewal } from "./WifiRenewal";
 import "./RenewalSetups.css";
@@ -27,6 +28,7 @@ type ActionResult = { id: string; reused: boolean; enabled: boolean };
 
 export function RenewalSetups({ device, account, installOnce }: { device: DeviceInfo | null; account: string | null; installOnce: () => Promise<void> }) {
   const { t } = useTranslation();
+  const { platform } = usePlatform();
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [host, setHost] = useState<HostStatus | null>(null);
   const [desktop, setDesktop] = useState<DesktopStatus | null>(null);
@@ -40,7 +42,8 @@ export function RenewalSetups({ device, account, installOnce }: { device: Device
   const [removeId, setRemoveId] = useState<string | null>(null);
   const [troubleshooting, setTroubleshooting] = useState(false);
   const [anisetteServer] = useStore<string>("anisetteServer", "ani.jkcoxson.com");
-  const anisetteUrl = /^https?:\/\//i.test(anisetteServer) ? anisetteServer : `https://${anisetteServer}`;
+  const remoteAnisetteUrl = /^https?:\/\//i.test(anisetteServer) ? anisetteServer : `https://${anisetteServer}`;
+  const anisetteUrl = platform === "mac" ? "native:macos" : remoteAnisetteUrl;
   const request = useRef(0);
   const mounted = useRef(true);
   const date = (value: number | null) => value === null ? t("apps.unknown") : new Date(value * 1000).toLocaleString();

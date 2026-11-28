@@ -1,6 +1,5 @@
 use futures::FutureExt;
 use isideload::{
-    anisette::{AnisetteClientInfo, remote_v3::RemoteV3AnisetteProvider},
     auth::apple_account::{AppleAccount, TwoFactorCallbackParams},
     dev::{
         app_ids::{AppIdsApi, ListAppIdsResponse},
@@ -10,6 +9,13 @@ use isideload::{
     sideload::{SideloaderBuilder, builder::MaxCertsBehavior, sideloader::Sideloader},
 };
 use keyring::Entry;
+use rootcause::prelude::Report;
+use zeroize::Zeroizing;
+
+#[cfg(target_os = "macos")]
+pub(crate) use isideload::anisette::macos::MacOsAnisette as DesktopAnisette;
+#[cfg(not(target_os = "macos"))]
+pub(crate) use isideload::anisette::remote_v3::RemoteV3AnisetteProvider as DesktopAnisette;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
@@ -37,6 +43,7 @@ pub async fn login_new(
     anisette_server: String,
     save_credentials: bool,
 ) -> Result<(), AppError> {
+    let password = Zeroizing::new(password);
     let account = login(&handle, &window, &email, &password, anisette_server).await?;
     let mut sideloader_guard = sideloader_state.lock().unwrap();
     *sideloader_guard = Some(account);
@@ -90,6 +97,7 @@ pub async fn login_stored(
             "Sign in again and choose Save credentials to enable saved login.".into(),
         ));
     };
+    let password = Zeroizing::new(password);
     let account = login(&handle, &window, &email, &password, anisette_server).await?;
     let mut sideloader_guard = sideloader_state.lock().unwrap();
     *sideloader_guard = Some(account);
@@ -238,12 +246,62 @@ pub fn reset_anisette_state() -> Result<bool, AppError> {
 /// -23782 fallback identity: used only when Apple rejects the server-reported
 /// one for the account (macOS 27.0 shipping build, same version claim as
 /// upstream iLoader). Drop it once servers report an accepted identity.
-pub(crate) fn apple_client_identity() -> AnisetteClientInfo {
-    AnisetteClientInfo {
+#[cfg(not(target_os = "macos"))]
+fn apple_client_identity() -> isideload::anisette::AnisetteClientInfo {
+    isideload::anisette::AnisetteClientInfo {
         client_info: "<Mac15,7> <macOS;27.0;26A428> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
             .into(),
         user_agent: "akd/1.0 CFNetwork/811.5.4".into(),
     }
+}
+
+const LOCAL_MACOS_ANISETTE: &str = "native:macos";
+
+pub(crate) fn renewal_anisette_setting(value: &str) -> Result<String, String> {
+    if cfg!(target_os = "macos") && value == LOCAL_MACOS_ANISETTE {
+        return Ok(LOCAL_MACOS_ANISETTE.into());
+    }
+    let url = reqwest::Url::parse(value).map_err(|_| "Invalid anisette URL")?;
+    if url.scheme() != "https" || url.host_str().is_none() || !url.username().is_empty()
+        || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
+    {
+        return Err("Background anisette requires HTTPS without embedded credentials".into());
+    }
+    if cfg!(target_os = "macos") {
+        // A saved HTTPS setting from an older version selects the same local provider.
+        Ok(LOCAL_MACOS_ANISETTE.into())
+    } else {
+        Ok(url.to_string())
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn desktop_anisette(_configured: &str) -> Result<DesktopAnisette, Report> {
+    Ok(DesktopAnisette)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn desktop_anisette(configured: &str) -> Result<DesktopAnisette, Report> {
+    let url = if configured.starts_with("http") {
+        configured.to_owned()
+    } else {
+        format!("https://{configured}")
+    };
+    let keyring = isideload::util::keyring_storage::KeyringStorage::new(KEYRING_SERVICE.into());
+    Ok(DesktopAnisette::default()?
+        .set_serial_number("0".into())
+        .set_storage(Box::new(keyring))
+        .set_url(&url))
+}
+
+pub(crate) fn account_builder(
+    email: &str,
+    provider: DesktopAnisette,
+) -> isideload::auth::builder::AppleAccountBuilder {
+    let builder = AppleAccount::builder(email).anisette_provider(provider);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.fallback_client_identity(Some(apple_client_identity()));
+    builder
 }
 
 async fn login(
@@ -264,20 +322,9 @@ async fn login(
         }
     };
 
-    let anisette_url = if !anisette_server.starts_with("http") {
-        format!("https://{}", anisette_server)
-    } else {
-        anisette_server
-    };
-
-    let mut account = AppleAccount::builder(&email.to_lowercase())
-        .anisette_provider(
-            RemoteV3AnisetteProvider::default()?
-                .set_serial_number("0".to_string())
-                .set_storage(create_sideloading_storage(app)?)
-                .set_url(&anisette_url),
-        )
-        .fallback_client_identity(Some(apple_client_identity()))
+    let storage = create_sideloading_storage(app)?;
+    let provider = desktop_anisette(&anisette_server)?;
+    let mut account = account_builder(&email.to_lowercase(), provider)
         .login(password, Box::new(tfa_closure))
         .await?;
 
@@ -321,7 +368,7 @@ async fn login(
 
     let sideloader = SideloaderBuilder::new(dev_session, email.to_lowercase())
         .machine_name("iloader".into())
-        .storage(create_sideloading_storage(app)?)
+        .storage(storage)
         .max_certs_behavior(MaxCertsBehavior::Prompt(Box::new(max_certs_callback)))
         .build();
 
@@ -407,4 +454,27 @@ pub async fn delete_app_id(
     dev_session.delete_app_id(&team, &app_id_id, None).await?;
 
     Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_account_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "checks the current user's system Keychain with a temporary synthetic value"]
+    fn local_keychain_roundtrip_cleans_up_the_test_item() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let key = format!(
+            "watchbridge-verification-{}-{}",
+            std::process::id(),
+            now.as_nanos()
+        );
+        let entry = Entry::new(KEYRING_SERVICE, &key).unwrap();
+        entry.set_password("synthetic verification value").unwrap();
+        let saved = entry.get_password();
+        entry.delete_credential().unwrap();
+        assert!(saved.is_ok_and(|value| value == "synthetic verification value"));
+    }
 }

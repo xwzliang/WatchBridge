@@ -1,6 +1,8 @@
 //! Secure saved-account operations with fixed diagnostics at the actual boundaries.
 use super::super::session_diagnostic::{Cause, Diagnostic, Stage};
 use super::*;
+use crate::account::{DesktopAnisette, account_builder, desktop_anisette};
+use zeroize::Zeroizing;
 
 #[derive(Clone, Debug)]
 struct SessionError {
@@ -161,7 +163,7 @@ async fn recover<P: Provider>(
                 return Err(SessionError::mismatch());
             }
             trace.enter(Stage::CredentialRead)?;
-            let password = provider.password(account)?;
+            let password = Zeroizing::new(provider.password(account)?);
             trace.report.credential_read_succeeded = true;
             if password.is_empty() {
                 return Err(SessionError::new(
@@ -228,7 +230,7 @@ struct NativeProvider<'a> {
     anisette_url: &'a str,
 }
 impl Provider for NativeProvider<'_> {
-    type Anisette = RemoteV3AnisetteProvider;
+    type Anisette = DesktopAnisette;
     type Account = AppleAccount;
     type Developer = DeveloperSession;
     type Team = DeveloperTeam;
@@ -239,21 +241,14 @@ impl Provider for NativeProvider<'_> {
             .map_err(SessionError::keyring)
     }
     fn anisette(&mut self) -> Result<Self::Anisette, SessionError> {
-        Ok(RemoteV3AnisetteProvider::default()
-            .map_err(|e| SessionError::external(&e))?
-            .set_serial_number("0".into())
-            .set_storage(Box::new(KeyringStorage::new(crate::secure_storage::KEYRING_SERVICE.into())))
-            .set_url(self.anisette_url))
+        desktop_anisette(self.anisette_url).map_err(|e| SessionError::external(&e))
     }
     async fn account(
         &mut self,
         email: &str,
         anisette: Self::Anisette,
     ) -> Result<AppleAccount, SessionError> {
-        AppleAccount::builder(email)
-            .anisette_provider(anisette)
-            .fallback_client_identity(Some(crate::account::apple_client_identity()))
-            .build()
+        account_builder(email, anisette).build()
             .await
             .map_err(|e| SessionError::external(&e))
     }

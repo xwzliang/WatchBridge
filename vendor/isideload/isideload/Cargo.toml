@@ -80,3 +80,6 @@ getrandom_04 = { package = "getrandom", version = "0.4", default-features = fals
   "wasm_js",
 ], optional = true }
 ring = { version = "0.17.14", features = ["wasm32_unknown_unknown_js"] }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"

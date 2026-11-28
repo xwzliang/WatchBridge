@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod remote_v3;
 
 use crate::auth::grandslam::GrandSlam;
@@ -17,7 +19,7 @@ pub struct AnisetteClientInfo {
     pub user_agent: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AnisetteData {
     machine_id: String,
     one_time_password: String,
@@ -26,6 +28,18 @@ pub struct AnisetteData {
     device_unique_identifier: String,
     _local_user_id: String,
     generated_at: SystemTime,
+    native: Option<NativeHeaders>,
+}
+
+impl std::fmt::Debug for AnisetteData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AnisetteData").finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone)]
+struct NativeHeaders {
+    serial: Option<String>,
 }
 
 // Some headers don't seem to be required. I guess not including them is technically more efficient soooo
@@ -40,13 +54,14 @@ impl AnisetteData {
             device_unique_identifier: "synthetic".into(),
             _local_user_id: "synthetic".into(),
             generated_at: SystemTime::now(),
+            native: None,
         }
     }
 
     pub fn get_headers(&self) -> HashMap<String, String> {
         //let dt: DateTime<Utc> = Utc::now().round_subsecs(0);
 
-        HashMap::from_iter([
+        let mut headers = HashMap::from_iter([
             // (
             //     "X-Apple-I-Client-Time".to_string(),
             //     dt.format("%+").to_string().replace("+00:00", "Z"),
@@ -66,7 +81,15 @@ impl AnisetteData {
             //     "X-Mme-Client-Info".to_string(),
             //     self.device_description.clone(),
             // ),
-        ])
+        ]);
+        if let Some(native) = &self.native {
+            headers.insert("X-Apple-I-MD-RINFO".into(), self.routing_info.clone());
+            headers.insert("X-Apple-I-MD-LU".into(), self._local_user_id.clone());
+            if let Some(serial) = &native.serial {
+                headers.insert("X-Apple-I-SRL-NO".into(), serial.clone());
+            }
+        }
+        headers
     }
 
     pub fn get_header_map(&self) -> Result<HeaderMap, Report> {
@@ -74,10 +97,9 @@ impl AnisetteData {
         let mut header_map = HeaderMap::new();
 
         for (key, value) in headers_map {
-            header_map.insert(
-                reqwest::header::HeaderName::from_bytes(key.as_bytes())?,
-                reqwest::header::HeaderValue::from_str(&value)?,
-            );
+            let mut value = reqwest::header::HeaderValue::from_str(&value)?;
+            value.set_sensitive(true);
+            header_map.insert(reqwest::header::HeaderName::from_bytes(key.as_bytes())?, value);
         }
 
         Ok(header_map)

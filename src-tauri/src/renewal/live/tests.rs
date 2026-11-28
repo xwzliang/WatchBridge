@@ -230,6 +230,7 @@ async fn native_adapter_rejects_watch_before_archive_or_network_access() {
     assert!(!directory.exists());
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn actual_cold_provider_endpoints_match_interactive_for_origin_and_path_prefix() {
     use isideload::anisette::remote_v3::{Endpoint, endpoint_url};
@@ -265,6 +266,19 @@ fn actual_cold_provider_endpoints_match_interactive_for_origin_and_path_prefix()
                 provisioning
             );
         }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cold_renewal_uses_local_metadata_even_with_old_hosted_settings() {
+    for configured in [
+        "native:macos",
+        "https://example.invalid",
+        "https://example.invalid/prefix/",
+    ] {
+        let backend = LiveBackend::new(PathBuf::new(), configured).unwrap();
+        assert_eq!(backend.anisette_url, "native:macos");
     }
 }
 

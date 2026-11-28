@@ -139,7 +139,9 @@ export const Settings = ({
   return (
     <>
       <div className="settings-container">
-        <Dropdown
+        {platform === "mac" ? (
+          <p className="settings-hint">{t("settings.native_anisette", "Signing metadata is generated on this Mac.")}</p>
+        ) : <Dropdown
           label={t("settings.anisette_server")}
           labelId="anisette-label"
           options={anisetteOptions}
@@ -151,7 +153,7 @@ export const Settings = ({
           customLabel={t("settings.custom_anisette")}
           customToggleLabel={t("settings.use_custom_anisette")}
           presetToggleLabel={t("settings.back_preset_servers")}
-        />
+        />}
         <div>
           <Dropdown
             label={t("app.language")}
@@ -183,6 +185,7 @@ export const Settings = ({
           </p>
         </div>
         <div className="settings-buttons">
+          {platform !== "mac" && (
           <button
             className="action-button danger"
             onClick={() =>
@@ -204,6 +207,7 @@ export const Settings = ({
           >
             {t("settings.reset_anisette_title")}
           </button>
+          )}
           <button
             className="action-button danger"
             onClick={() => {
