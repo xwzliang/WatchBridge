@@ -407,6 +407,7 @@
   "err": {
     "watch_denied_retry": "手表拒绝了信任请求。请在手表上确认后重试。",
     "watch_locked": "请解锁 iPhone 和 Apple Watch，保持手表亮屏后重试。",
+    "watch_verify_saved_key": "WatchBridge 无法验证手表的配对密钥。请唤醒手表并靠近 iPhone 重试。如持续失败，请移除保存的信任记录，再通过 USB 配对。",
     "watch_none_paired": "这台 iPhone 没有可用的配对手表。请先在 iPhone 的 Watch App 中完成配对。",
     "watch_multiple": "发现多块配对手表。第一版只支持一块手表，请先在 iPhone 中确认目标手表。",
     "watch_state_unknown": "手表没有返回可识别的开发者模式状态。请重新配对并检查。",
@@ -421,7 +422,8 @@
     "watch_registry_read": "无法读取配对手表列表。",
     "watch_pair_first": "请先点击“配对手表”，在手表上确认信任后再显示开关。",
     "watch_trust_invalid": "无法验证手表信任，请重新配对手表。",
-    "watch_trust_lost": "手表信任已失效，请点击“配对手表”重新建立会话。",
+    "watch_trust_lost": "手表拒绝了开发者信任。如果已保存信任，请先在 WatchBridge 中移除该记录，再配对。",
+    "watch_session_unavailable": "手表未响应开发者连接。请唤醒手表，靠近 iPhone 后重试。已有的信任记录仍会保留。",
     "watch_phone_pairing": "无法读取 iPhone 配对信息。",
     "watch_pair_denied": "手表拒绝了信任请求。请解锁手表并保持亮屏，等待约 1 分钟后重新点击“配对手表”；若仍然失败，长按侧边按钮与数码表冠重启手表后再试。",
     "watch_pair_incomplete": "手表配对未完成。请解锁手表并确认信任提示，然后重试。",

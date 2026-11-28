@@ -10,6 +10,8 @@ device. Paired renewal needs validation on physical devices.
 
 With the iPhone connected by USB, select **Keep this Watch’s trust in the Mac Keychain when pairing** before pairing. Set up Wi-Fi for the iPhone, select its **Network** entry and choose **Check again** in the Watch preparation section. The check verifies the saved iPhone and Watch keys, confirms a single paired Watch and reads its device identity and Developer Mode state. It does not start a new pairing or install an app.
 
+A check can fail because the Watch is locked, briefly unavailable, or unable to authenticate the saved key. WatchBridge keeps the trust record after a connection failure and uses it on the next check. Retry while the Watch is awake and near the iPhone. If the Watch explicitly rejects saved trust, use **Forget saved Watch trust**, connect by USB and approve a fresh pairing. Builds without the Keychain option keep Watch trust in memory for the life of the app.
+
 For a foreground paired renewal, select the iPhone's Network entry and open **Settings and logs**. Under **Your apps**, open troubleshooting and enable **Renew a paired app using saved Watch trust**. Choose the original paired IPA. This path checks both device keys before signing, reuses the existing certificate, and reports the phone and Watch installation results separately. Run the first check and renewal while the devices are unlocked and the Watch alarm is idle. Hardware validation is still pending.
 
 ## Set up an app

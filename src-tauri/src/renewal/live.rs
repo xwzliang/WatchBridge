@@ -210,7 +210,7 @@ fn saved_watch_failure(error: crate::watch_setup::SavedWatchConnectionError) -> 
 
 #[cfg(target_os = "macos")]
 fn watch_receiver_failure(error: &Report, fallback: Failure) -> Failure {
-    use idevice::IdeviceError;
+    use crate::watch_setup::WatchTrustFailure;
     use isideload::{SideloadError, sideload::watch_install::SavedWatchError};
     let mut match_failure = fallback;
     for cause in error.iter_reports() {
@@ -222,16 +222,18 @@ fn watch_receiver_failure(error: &Report, fallback: Failure) -> Failure {
             };
         }
         if match_failure == Failure::TrustRequired || match_failure == Failure::Offline {
-            if let Some(SideloadError::IdeviceError(native)) = cause.downcast_current_context() {
-                match native {
-                    IdeviceError::PasswordProtected | IdeviceError::DeviceLocked => {
-                        return Failure::DeviceLocked;
-                    }
-                    IdeviceError::Timeout | IdeviceError::NoEstablishedConnection => {
-                        match_failure = Failure::Offline;
-                    }
-                    _ => {}
-                }
+            let trust_failure = if let Some(SideloadError::IdeviceError(native)) = cause.downcast_current_context() {
+                WatchTrustFailure::from_device(native)
+            } else if let Some(io) = cause.downcast_current_context::<std::io::Error>() {
+                WatchTrustFailure::from_io(io)
+            } else {
+                continue;
+            };
+            match trust_failure {
+                WatchTrustFailure::Locked => return Failure::DeviceLocked,
+                WatchTrustFailure::Unavailable => match_failure = Failure::Offline,
+                WatchTrustFailure::Rejected => match_failure = Failure::TrustRequired,
+                WatchTrustFailure::Verification => {}
             }
         }
     }

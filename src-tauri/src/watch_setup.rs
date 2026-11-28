@@ -304,7 +304,7 @@ impl From<SavedWatchConnectionError> for AppError {
                 cause.downcast_current_context::<SavedWatchError>()
             }) {
                 Some(SavedWatchError::WrongWatch) => fail("err.watch_forward_mismatch"),
-                Some(SavedWatchError::TrustRequired) => fail("err.watch_verify_saved_key"),
+                Some(SavedWatchError::TrustRequired) => WatchTrustFailure::from_pinned(&error).app_error(),
                 Some(SavedWatchError::DeveloperMode) => fail("err.watch_dev_mode_read"),
                 None => fail("err.watch_forward_unsupported"),
             },
@@ -348,6 +348,59 @@ async fn check_saved_watch_over_wifi(phone_id: &str) -> Result<WatchStatus, AppE
     })
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WatchTrustFailure {
+    Unavailable,
+    Locked,
+    Rejected,
+    Verification,
+}
+
+impl WatchTrustFailure {
+    pub(crate) fn from_device(error: &IdeviceError) -> Self {
+        match error {
+            IdeviceError::PasswordProtected | IdeviceError::DeviceLocked => Self::Locked,
+            IdeviceError::InvalidHostID | IdeviceError::UserDeniedPairing => Self::Rejected,
+            IdeviceError::Timeout | IdeviceError::NoEstablishedConnection | IdeviceError::DeviceNotFound => {
+                Self::Unavailable
+            }
+            IdeviceError::Socket(error) => Self::from_io(error),
+            _ => Self::Verification,
+        }
+    }
+
+    pub(crate) fn from_io(error: &std::io::Error) -> Self {
+        use std::io::ErrorKind;
+        match error.kind() {
+            ErrorKind::TimedOut | ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe
+            | ErrorKind::NotConnected | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+            | ErrorKind::ConnectionRefused => Self::Unavailable,
+            _ => Self::Verification,
+        }
+    }
+
+    pub(crate) fn from_pinned(error: &rootcause::Report) -> Self {
+        for cause in error.iter_reports() {
+            if let Some(isideload::SideloadError::IdeviceError(native)) = cause.downcast_current_context() {
+                return Self::from_device(native);
+            }
+            if let Some(io) = cause.downcast_current_context::<std::io::Error>() {
+                return Self::from_io(io);
+            }
+        }
+        Self::Verification
+    }
+
+    fn app_error(self) -> AppError {
+        fail(match self {
+            Self::Unavailable => "err.watch_session_unavailable",
+            Self::Locked => "err.watch_locked",
+            Self::Rejected => "err.watch_trust_lost",
+            Self::Verification => "err.watch_verify_saved_key",
+        })
+    }
+}
+
 async fn establish_foreground_session(
     connection: Idevice,
     provider: &impl IdeviceProvider,
@@ -362,16 +415,20 @@ async fn establish_foreground_session(
         if pinned {
             let lockdown = start_pinned_lockdown_session(lockdown.idevice, &pairing)
                 .await
-                .map_err(|_| fail("err.watch_verify_saved_key"))?;
+                .map_err(|error| WatchTrustFailure::from_pinned(&error).app_error())?;
             return Ok((lockdown, pairing, false));
         }
-        if let Ok(legacy) = step("err.watch_trust_invalid", lockdown.start_session(&pairing)).await {
-            return Ok((lockdown, pairing, legacy));
+        match tokio::time::timeout(SERVICE_TIMEOUT, lockdown.start_session(&pairing)).await {
+            Ok(Ok(legacy)) => return Ok((lockdown, pairing, legacy)),
+            Ok(Err(IdeviceError::InvalidHostID)) if action == Action::Pair => {
+                // The Watch declined StartSession before TLS. An explicit Pair may renew the trust.
+            }
+            Ok(Err(error)) => return Err(WatchTrustFailure::from_device(&error).app_error()),
+            Err(_) => return Err(WatchTrustFailure::Unavailable.app_error()),
         }
     }
     if action != Action::Pair {
-        sessions.0.lock().unwrap().remove(cache_key);
-        return Err(fail("err.watch_trust_lost"));
+        return Err(fail("err.watch_pair_first"));
     }
     let phone_pairing =
         step("err.watch_phone_pairing", provider.get_pairing_file()).await?;
@@ -388,7 +445,7 @@ async fn establish_foreground_session(
     if pinned {
         let lockdown = start_pinned_lockdown_session(lockdown.idevice, &pairing)
             .await
-            .map_err(|_| fail("err.watch_verify_saved_key"))?;
+            .map_err(|error| WatchTrustFailure::from_pinned(&error).app_error())?;
         return Ok((lockdown, pairing, false));
     }
     match step("err.watch_trust_invalid", lockdown.start_session(&pairing)).await {
@@ -479,10 +536,7 @@ pub async fn prepare_watch(
         let (mut lockdown, pairing, legacy) =
             establish_foreground_session(connection, &provider, &sessions, &cache_key, cached, action, pinned)
                 .await?;
-        if let Err(error) = verify_watch_target(&mut lockdown, &watch_id).await {
-            sessions.0.lock().unwrap().remove(&cache_key);
-            return Err(error);
-        }
+        verify_watch_target(&mut lockdown, &watch_id).await?;
         let name = watch_name(&mut lockdown).await;
         #[cfg(target_os = "macos")]
         if save_trust {
@@ -536,6 +590,17 @@ pub async fn prepare_watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn watch_session_reports_temporary_failure_without_claiming_trust_was_rejected() {
+        use WatchTrustFailure as Failure;
+        assert_eq!(Failure::from_device(&IdeviceError::Timeout), Failure::Unavailable);
+        assert_eq!(Failure::from_device(&IdeviceError::NoEstablishedConnection), Failure::Unavailable);
+        assert_eq!(Failure::from_device(&IdeviceError::Socket(std::io::ErrorKind::ConnectionReset.into())), Failure::Unavailable);
+        assert_eq!(Failure::from_device(&IdeviceError::PasswordProtected), Failure::Locked);
+        assert_eq!(Failure::from_device(&IdeviceError::InvalidHostID), Failure::Rejected);
+        assert_eq!(Failure::from_device(&IdeviceError::UnexpectedResponse("test".into())), Failure::Verification);
+    }
+
     #[test]
     fn ambiguous_watch_targets_are_rejected() {
         assert!(single_watch(&[]).is_err());

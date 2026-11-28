@@ -1,7 +1,7 @@
 //! Lockdown TLS for a device whose public key was recorded during pairing.
 use std::{sync::Arc, time::Duration};
 
-use idevice::{Idevice, pairing_file::PairingFile, services::lockdown::LockdownClient};
+use idevice::{Idevice, IdeviceError, pairing_file::PairingFile, services::lockdown::LockdownClient};
 use plist::{Dictionary, Value};
 use rootcause::prelude::*;
 use rustls::{
@@ -92,6 +92,16 @@ fn requires_tls(reply: &Dictionary) -> bool {
     !reply.contains_key("Error") && reply.get("EnableSessionSSL") == Some(&Value::Boolean(true))
 }
 
+fn start_session_rejection(reply: &Dictionary) -> Option<IdeviceError> {
+    match reply.get("Error").and_then(Value::as_string) {
+        Some("InvalidHostID") => Some(IdeviceError::InvalidHostID),
+        Some("PasswordProtected") => Some(IdeviceError::PasswordProtected),
+        Some("DeviceLocked") => Some(IdeviceError::DeviceLocked),
+        Some("UserDeniedPairing") => Some(IdeviceError::UserDeniedPairing),
+        _ => None,
+    }
+}
+
 /// Start a fresh Lockdown session that requires proof of the paired key.
 pub async fn start_pinned_lockdown_session(
     mut connection: Idevice,
@@ -119,6 +129,9 @@ pub async fn start_pinned_lockdown_session(
         let reply = connection.read_raw(size).await.map_err(SideloadError::IdeviceError)?;
         let reply: Dictionary =
             plist::from_bytes(&reply).map_err(|_| report!("Invalid Device Lockdown reply"))?;
+        if let Some(rejection) = start_session_rejection(&reply) {
+            return Err(SideloadError::IdeviceError(rejection).into());
+        }
         if !requires_tls(&reply) {
             bail!("Device Lockdown did not agree to an encrypted session");
         }
@@ -216,6 +229,14 @@ mod tests {
                 assert!(peer.is_ok());
             }
         }
+    }
+
+    #[test]
+    fn session_review_preserves_known_lockdown_rejections() {
+        let reply = |error: &str| Dictionary::from_iter([("Error", Value::String(error.into()))]);
+        assert!(matches!(start_session_rejection(&reply("InvalidHostID")), Some(IdeviceError::InvalidHostID)));
+        assert!(matches!(start_session_rejection(&reply("PasswordProtected")), Some(IdeviceError::PasswordProtected)));
+        assert!(start_session_rejection(&reply("unexpected-device-error")).is_none());
     }
 
     #[test]
