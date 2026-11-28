@@ -239,6 +239,69 @@ async fn finish<T>(
     }
 }
 
+async fn paired_watch_id(provider: &impl IdeviceProvider) -> Result<String, AppError> {
+    let mut proxy = step("err.watch_pair_connect", CompanionProxy::connect(provider)).await?;
+    let registry = step("err.watch_registry_read", proxy.get_device_registry()).await?;
+    Ok(single_watch(&registry)?.to_owned())
+}
+
+async fn verify_watch_target(lockdown: &mut LockdownClient, watch_id: &str) -> Result<(), AppError> {
+    let actual_id = step(
+        "err.watch_target_invalid",
+        lockdown.get_value(Some("UniqueDeviceID"), None),
+    )
+    .await?;
+    if actual_id.as_string() != Some(watch_id) {
+        return Err(fail("err.watch_forward_mismatch"));
+    }
+    if let Some(device_class) = watch_class(lockdown).await {
+        if device_class != "Watch" {
+            return Err(fail("err.watch_forward_not_watch"));
+        }
+    }
+    Ok(())
+}
+
+async fn read_developer_mode(lockdown: &mut LockdownClient) -> Result<bool, AppError> {
+    developer_mode(
+        &step(
+            "err.watch_dev_mode_read",
+            lockdown.get_value(
+                Some("DeveloperModeStatus"),
+                Some("com.apple.security.mac.amfi"),
+            ),
+        )
+        .await?,
+    )
+}
+
+#[cfg(target_os = "macos")]
+async fn check_saved_watch_over_wifi(phone_id: &str) -> Result<WatchStatus, AppError> {
+    let phone = crate::manual_wifi::connect_saved_phone(phone_id, &mut Default::default())
+        .await
+        .map_err(|_| fail("err.watch_network_phone"))?;
+    let provider = &phone.provider;
+    let watch_id = paired_watch_id(provider).await?;
+    let pairing = renewal_pairing::load(phone_id, &watch_id)?
+        .ok_or_else(|| fail("err.watch_local_pairing_missing"))?;
+    let port = forward(provider, LOCKDOWN, "com.apple.mobile.lockdownd").await?;
+    let checked = async {
+        let connection = connect_forwarded(provider, port).await?;
+        let mut lockdown = start_pinned_watch_session(connection, &pairing)
+            .await
+            .map_err(|_| fail("err.watch_verify_saved_key"))?;
+        verify_watch_target(&mut lockdown, &watch_id).await?;
+        Ok(WatchStatus {
+            name: watch_name(&mut lockdown).await,
+            paired: true,
+            developer_mode: Some(read_developer_mode(&mut lockdown).await?),
+            switch_revealed: false,
+            trust_saved: true,
+        })
+    }.await;
+    finish(checked, close_forward(provider, LOCKDOWN)).await
+}
+
 async fn establish_foreground_session(
     connection: Idevice,
     provider: &impl IdeviceProvider,
@@ -314,20 +377,17 @@ pub async fn prepare_watch(
         .as_ref()
         .map(|d| d.info.clone())
         .ok_or(AppError::NoDeviceSelected)?;
+    #[cfg(target_os = "macos")]
+    if action == Action::Check && selected.connection_type == "Network" {
+        return check_saved_watch_over_wifi(&selected.udid).await;
+    }
     if selected.connection_type != "USB" || selected.network_address.is_some() {
         return Err(fail(
             "err.watch_usb_required",
         ));
     }
     let provider = get_provider(&selected).await?;
-    let mut proxy = step(
-        "err.watch_pair_connect",
-        CompanionProxy::connect(&provider),
-    )
-    .await?;
-    let registry = step("err.watch_registry_read", proxy.get_device_registry()).await?;
-    let watch_id = single_watch(&registry)?.to_owned();
-    drop(proxy);
+    let watch_id = paired_watch_id(&provider).await?;
     let cache_key = (selected.udid, watch_id.clone());
     let save_trust = action == Action::Pair && save_trust.unwrap_or(false);
     if action == Action::ForgetSavedTrust {
@@ -373,25 +433,11 @@ pub async fn prepare_watch(
         let (mut lockdown, pairing, legacy) =
             establish_foreground_session(connection, &provider, &sessions, &cache_key, cached, action, pinned)
                 .await?;
-        let actual_id = step(
-            "err.watch_target_invalid",
-            lockdown.get_value(Some("UniqueDeviceID"), None),
-        )
-        .await?;
-        if actual_id.as_string() != Some(watch_id.as_str()) {
+        if let Err(error) = verify_watch_target(&mut lockdown, &watch_id).await {
             sessions.0.lock().unwrap().remove(&cache_key);
-            return Err(fail("err.watch_forward_mismatch"));
+            return Err(error);
         }
-        // Read the identity from the forwarded Watch instead of the companion-proxy
-        // registry: the registry answers the device list reliably, but not value
-        // queries, on current iOS versions.
         let name = watch_name(&mut lockdown).await;
-        if let Some(device_class) = watch_class(&mut lockdown).await {
-            if device_class != "Watch" {
-                sessions.0.lock().unwrap().remove(&cache_key);
-                return Err(fail("err.watch_forward_not_watch"));
-            }
-        }
         #[cfg(target_os = "macos")]
         if save_trust {
             renewal_pairing::save(&cache_key.0, &watch_id, &pairing)?;
@@ -404,16 +450,7 @@ pub async fn prepare_watch(
             .lock()
             .unwrap()
             .insert(cache_key, pairing.clone());
-        let enabled = developer_mode(
-            &step(
-                "err.watch_dev_mode_read",
-                lockdown.get_value(
-                    Some("DeveloperModeStatus"),
-                    Some("com.apple.security.mac.amfi"),
-                ),
-            )
-            .await?,
-        )?;
+        let enabled = read_developer_mode(&mut lockdown).await?;
         let mut revealed = false;
         if action == Action::Reveal && !enabled {
             let (remote_port, ssl) =

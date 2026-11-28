@@ -90,6 +90,7 @@ export default function App() {
   };
 
   const usb = device?.connectionType === "USB" && !device.networkAddress;
+  const canCheckWatch = usb || (platform === "mac" && device?.connectionType === "Network");
   const openLink = (url: string) => { void openUrl(url).catch(() => toast.error(t("wb.open_link_failed"))); };
   return (
     <main className="wb-app">
@@ -111,7 +112,7 @@ export default function App() {
             <div className="wb-actions">
               <button className="wb-primary" disabled={!usb || busy !== null} onClick={() => void prepare("pair")}>{busy === "pair" ? t("wb.btn_pair_busy") : t("wb.btn_pair")}</button>
               <button disabled={!usb || !watch?.paired || busy !== null || watch.developerMode === true} onClick={() => void prepare("reveal")}>{busy === "reveal" ? t("wb.btn_reveal_busy") : t("wb.btn_reveal")}</button>
-              <button disabled={!usb || busy !== null} onClick={() => void prepare("check")}>{busy === "check" ? t("wb.btn_check_busy") : t("wb.btn_check")}</button>
+              <button disabled={!canCheckWatch || busy !== null} onClick={() => void prepare("check")}>{busy === "check" ? t("wb.btn_check_busy") : t("wb.btn_check")}</button>
             </div>
             {platform === "mac" && usb && <div className="wb-actions">
               <label><input type="checkbox" checked={saveWatchTrust} disabled={busy !== null || noKeyring} onChange={event => setSaveWatchTrust(event.target.checked)} /> {t("wb.save_watch_trust")}</label>
