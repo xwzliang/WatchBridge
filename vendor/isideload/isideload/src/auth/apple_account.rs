@@ -508,8 +508,7 @@ impl AppleAccount {
             .context("Failed to read trusted device 2FA response text")?;
 
         let plist: Dictionary = plist::from_bytes(res.as_bytes())
-            .context("Failed to parse trusted device response plist")
-            .attach_with(|| res.clone())?;
+            .context("Failed to parse trusted device response plist")?;
         let res = plist
             .check_grandslam_error()
             .context("Trusted device 2FA rejected");
@@ -805,25 +804,23 @@ impl AppleAccount {
             let numbers: Vec<TrustedNumber> = serde_json::from_value(numbers.clone())
                 .context("Failed to parse trusted phone numbers")?;
             debug!(
-                "Retrieved {} trusted phone numbers (status {}): {:?}",
+                "Retrieved {} trusted phone numbers (status {})",
                 numbers.len(),
-                status,
-                numbers
+                status
             );
             return Ok(numbers);
         }
 
         bail!(
-            "Failed to retrieve trusted phone numbers (status {}): {}",
-            status,
-            text
+            "Failed to retrieve trusted phone numbers (status {})",
+            status
         );
     }
 
     fn select_number(&self, selected_number_id: u32) -> Result<LoginState, Report> {
         let numbers = self.trusted_phone_numbers.clone().unwrap_or_default();
         if let Some(number) = numbers.iter().find(|n| n.id == selected_number_id) {
-            debug!("Selected trusted number: {}", number.number_with_dial_code);
+            debug!("Selected a trusted phone number for two-factor authentication");
             return Ok(LoginState::NeedsSMS2FA(number.id));
         }
         bail!("Selected trusted number ID not found in trusted numbers");

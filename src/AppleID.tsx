@@ -264,12 +264,16 @@ export const AppleID = ({
                 //   return;
                 // }
                 runLogin(async () => {
-                  await invoke("login_new", {
-                    email: emailInput,
-                    password: passwordInput,
-                    saveCredentials,
-                    anisetteServer,
-                  });
+                  try {
+                    await invoke("login_new", {
+                      email: emailInput,
+                      password: passwordInput,
+                      saveCredentials,
+                      anisetteServer,
+                    });
+                  } finally {
+                    setPasswordInput("");
+                  }
                   setForceUpdateIds((v) => v + 1);
                 });
               }}

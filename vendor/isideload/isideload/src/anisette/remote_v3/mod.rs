@@ -39,13 +39,18 @@ pub fn endpoint_url(base: &str, endpoint: Endpoint) -> Result<reqwest::Url, Repo
         Endpoint::Provisioning => "provisioning_session",
     };
     let mut url = reqwest::Url::parse(base)?;
-    if !matches!(url.scheme(), "https" | "http")
+    // Keep HTTP only for a local development/test service.
+    let loopback = url
+        .host_str()
+        .and_then(|host| host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().ok())
+        .is_some_and(|ip| ip.is_loopback());
+    if !(url.scheme() == "https" || (url.scheme() == "http" && loopback))
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        bail!("Anisette base URL must be HTTP(S) without credentials, query or fragment");
+        bail!("Anisette requires HTTPS, except for an IP loopback service, without credentials, query or fragment");
     }
     let path = format!("{}/v3/{suffix}", url.path().trim_end_matches('/'));
     url.set_path(&path);
@@ -97,19 +102,16 @@ impl RemoteV3AnisetteProvider {
     fn build_reqwest_client(
         websocket_proxy: Option<String>,
     ) -> Result<reqwest_middleware::ClientWithMiddleware, Report> {
-        if let Some(websocket_proxy) = websocket_proxy {
-            use crate::auth::middleware::WasmProxyMiddleware;
-
-            let client = ClientBuilder::new().build()?;
-
-            Ok(MwClientBuilder::new(client)
-                .with(WasmProxyMiddleware::new(websocket_proxy))
-                .build())
-        } else {
-            let client = ClientBuilder::new().build()?;
-
-            Ok(MwClientBuilder::new(client).build())
-        }
+        let client = ClientBuilder::new();
+        #[cfg(not(feature = "wasm"))]
+        let client = client.redirect(reqwest::redirect::Policy::none());
+        let client = MwClientBuilder::new(client.build()?);
+        Ok(match websocket_proxy {
+            Some(proxy) => client
+                .with(crate::auth::middleware::WasmProxyMiddleware::new(proxy))
+                .build(),
+            None => client.build(),
+        })
     }
 
     pub fn default() -> Result<Self, Report> {
@@ -481,8 +483,8 @@ mod endpoint_tests {
                 "https://example.invalid/proxy%20path/v3/get_headers",
             ),
             (
-                "http://example.invalid/prefix",
-                "http://example.invalid/prefix/v3/get_headers",
+                "http://127.0.0.1/prefix",
+                "http://127.0.0.1/prefix/v3/get_headers",
             ),
         ] {
             assert_eq!(
@@ -491,16 +493,17 @@ mod endpoint_tests {
             );
         }
         assert_eq!(
-            endpoint_url("http://example.invalid/prefix/", Endpoint::Provisioning)
+            endpoint_url("http://127.0.0.1/prefix/", Endpoint::Provisioning)
                 .unwrap()
                 .as_str(),
-            "ws://example.invalid/prefix/v3/provisioning_session"
+            "ws://127.0.0.1/prefix/v3/provisioning_session"
         );
         for base in [
             "https://example.invalid/?q=1",
             "https://example.invalid/#fragment",
             "https://user:secret@example.invalid",
             "ftp://example.invalid",
+            "http://example.invalid",
         ] {
             for endpoint in [
                 Endpoint::ClientInfo,

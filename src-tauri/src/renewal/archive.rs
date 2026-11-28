@@ -23,7 +23,8 @@ pub(crate) fn display_name(path: &Path) -> Option<String> {
     let mut archive = ZipArchive::new(File::open(path).ok()?).ok()?;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).ok()?;
-        let parts: Vec<_> = entry.name().split('/').collect();
+        let name = entry.name().ok()?.into_owned();
+        let parts: Vec<_> = name.split('/').collect();
         if parts.len() != 3
             || parts[0] != "Payload"
             || !parts[1].ends_with(".app")
@@ -138,7 +139,7 @@ pub(crate) fn inspect(path: &Path) -> Result<ArchiveIdentity, Failure> {
         let mut entry = archive
             .by_index(index)
             .map_err(|_| Failure::ArchiveChanged)?;
-        let name = entry.name().to_string();
+        let name = entry.name().map_err(|_| Failure::ArchiveChanged)?.into_owned();
         // Inspect identities without extracting any archive entries.
         let parts: Vec<_> = name.split('/').collect();
         if parts.first() != Some(&"Payload") || parts.last() != Some(&"Info.plist") {
