@@ -701,6 +701,7 @@
     "watch_denied_retry": "The Watch rejected the trust request. Confirm it on the Watch and try again.",
     "watch_locked": "Unlock the iPhone and the Apple Watch, keep the Watch screen on, and try again.",
     "watch_none_paired": "This iPhone has no paired Watch. Pair one in the Watch app on the iPhone first.",
+    "watch_verify_saved_key": "The Watch did not prove it has the paired key. With the iPhone connected over USB, forget saved Watch trust and pair again.",
     "watch_local_pairing_storage": "WatchBridge could not access saved Watch trust. Check this Mac’s Keychain.",
     "watch_multiple": "More than one Watch is paired. This version supports one Watch; confirm the target in the iPhone first.",
     "watch_state_unknown": "The Watch did not report a recognisable developer mode state. Pair again and check.",

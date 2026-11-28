@@ -10,6 +10,7 @@ use idevice::{
     Idevice, IdeviceError, IdeviceService, lockdown::LockdownClient, pairing_file::PairingFile,
     provider::IdeviceProvider, services::companion_proxy::CompanionProxy,
 };
+use isideload::sideload::watch_install::start_pinned_watch_session;
 use plist::{Dictionary, Value};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, future::Future, sync::Mutex, time::Duration};
@@ -238,6 +239,58 @@ async fn finish<T>(
     }
 }
 
+async fn establish_foreground_session(
+    connection: Idevice,
+    provider: &impl IdeviceProvider,
+    sessions: &WatchSessions,
+    cache_key: &(String, String),
+    cached: Option<PairingFile>,
+    action: Action,
+    pinned: bool,
+) -> Result<(LockdownClient, PairingFile, bool), AppError> {
+    let mut lockdown = LockdownClient::new(connection);
+    if let Some(pairing) = cached {
+        if pinned {
+            let lockdown = start_pinned_watch_session(lockdown.idevice, &pairing)
+                .await
+                .map_err(|_| fail("err.watch_verify_saved_key"))?;
+            return Ok((lockdown, pairing, false));
+        }
+        if let Ok(legacy) = step("err.watch_trust_invalid", lockdown.start_session(&pairing)).await {
+            return Ok((lockdown, pairing, legacy));
+        }
+    }
+    if action != Action::Pair {
+        sessions.0.lock().unwrap().remove(cache_key);
+        return Err(fail("err.watch_trust_lost"));
+    }
+    let phone_pairing =
+        step("err.watch_phone_pairing", provider.get_pairing_file()).await?;
+    let result = tokio::time::timeout(
+        Duration::from_secs(45),
+        lockdown.pair(phone_pairing.host_id, phone_pairing.system_buid, Some("WatchBridge")),
+    )
+    .await;
+    let pairing = match result {
+        Ok(Ok(record)) => record,
+        Ok(Err(IdeviceError::UserDeniedPairing)) => return Err(fail("err.watch_pair_denied")),
+        _ => return Err(fail("err.watch_pair_incomplete")),
+    };
+    if pinned {
+        let lockdown = start_pinned_watch_session(lockdown.idevice, &pairing)
+            .await
+            .map_err(|_| fail("err.watch_verify_saved_key"))?;
+        return Ok((lockdown, pairing, false));
+    }
+    match step("err.watch_trust_invalid", lockdown.start_session(&pairing)).await {
+        Ok(legacy) => Ok((lockdown, pairing, legacy)),
+        Err(error) => {
+            sessions.0.lock().unwrap().remove(cache_key);
+            Err(error)
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn prepare_watch(
     app: AppHandle,
@@ -315,65 +368,11 @@ pub async fn prepare_watch(
     }
     let port = forward(&provider, LOCKDOWN, "com.apple.mobile.lockdownd").await?;
     let result = async {
-        let mut lockdown = LockdownClient::new(connect_forwarded(&provider, port).await?);
-        // Reuse a session that still authenticates instead of pairing again. A
-        // trusted Watch does not need a second pairing round, and repeating it can
-        // leave the session in a state where value queries stop answering.
-        let mut reused = None;
-        if let Some(session) = cached.as_ref() {
-            if let Ok(legacy) = step(
-                "err.watch_trust_invalid",
-                lockdown.start_session(session),
-            )
-            .await
-            {
-                reused = Some((session.clone(), legacy));
-            }
-        }
-        let (pairing, legacy) = match reused {
-            Some(pair) => pair,
-            None => {
-                trust_saved = false;
-                if action != Action::Pair {
-                    sessions.0.lock().unwrap().remove(&cache_key);
-                    return Err(fail("err.watch_trust_lost"));
-                }
-                let phone_pairing =
-                    step("err.watch_phone_pairing", provider.get_pairing_file()).await?;
-                let result = tokio::time::timeout(
-                    Duration::from_secs(45),
-                    lockdown.pair(
-                        phone_pairing.host_id,
-                        phone_pairing.system_buid,
-                        Some("WatchBridge"),
-                    ),
-                )
-                .await;
-                let pairing = match result {
-                    Ok(Ok(record)) => record,
-                    Ok(Err(IdeviceError::UserDeniedPairing)) => {
-                        return Err(fail(
-                            "err.watch_pair_denied",
-                        ));
-                    }
-                    _ => return Err(fail("err.watch_pair_incomplete")),
-                };
-                // A record is admitted only after a successful authenticated session.
-                let legacy = match step(
-                    "err.watch_trust_invalid",
-                    lockdown.start_session(&pairing),
-                )
-                .await
-                {
-                    Ok(legacy) => legacy,
-                    Err(error) => {
-                        sessions.0.lock().unwrap().remove(&cache_key);
-                        return Err(error);
-                    }
-                };
-                (pairing, legacy)
-            }
-        };
+        let pinned = trust_saved || (cfg!(target_os = "macos") && save_trust);
+        let connection = connect_forwarded(&provider, port).await?;
+        let (mut lockdown, pairing, legacy) =
+            establish_foreground_session(connection, &provider, &sessions, &cache_key, cached, action, pinned)
+                .await?;
         let actual_id = step(
             "err.watch_target_invalid",
             lockdown.get_value(Some("UniqueDeviceID"), None),
