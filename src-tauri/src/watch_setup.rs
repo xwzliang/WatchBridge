@@ -295,8 +295,13 @@ pub(crate) enum SavedWatchConnectionError {
 #[cfg(target_os = "macos")]
 impl From<SavedWatchConnectionError> for AppError {
     fn from(error: SavedWatchConnectionError) -> Self {
+        use crate::manual_wifi::Problem;
         use isideload::sideload::watch_install::SavedWatchError;
         match error {
+            SavedWatchConnectionError::Phone(Problem::DeviceLocked) => fail("err.watch_locked"),
+            SavedWatchConnectionError::Phone(Problem::NetworkDeviceUnavailable | Problem::TimedOut) => {
+                fail("err.watch_network_phone_unavailable")
+            }
             SavedWatchConnectionError::Phone(_) => fail("err.watch_network_phone"),
             SavedWatchConnectionError::Registry(error) | SavedWatchConnectionError::Keychain(error) => error,
             SavedWatchConnectionError::MissingTrust => fail("err.watch_local_pairing_missing"),
@@ -370,12 +375,10 @@ impl WatchTrustFailure {
     }
 
     pub(crate) fn from_io(error: &std::io::Error) -> Self {
-        use std::io::ErrorKind;
-        match error.kind() {
-            ErrorKind::TimedOut | ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe
-            | ErrorKind::NotConnected | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
-            | ErrorKind::ConnectionRefused => Self::Unavailable,
-            _ => Self::Verification,
+        if error.kind() == std::io::ErrorKind::TimedOut || crate::phone_transport::is_disconnect(error) {
+            Self::Unavailable
+        } else {
+            Self::Verification
         }
     }
 

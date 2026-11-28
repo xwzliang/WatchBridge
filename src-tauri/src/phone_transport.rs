@@ -11,6 +11,17 @@ use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 #[error("Authenticated phone identity does not match enrollment")]
 pub(crate) struct WrongPhone;
 
+pub(crate) fn is_disconnect(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        error.kind(),
+        ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe | ErrorKind::NotConnected
+            | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+            | ErrorKind::ConnectionRefused | ErrorKind::NetworkDown
+            | ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable
+    )
+}
+
 /// Authentication is a separate read-only session, never Pair or device setup.
 pub(crate) trait PhoneIdentity: IdeviceProvider + 'static {
     fn authenticated_identity(

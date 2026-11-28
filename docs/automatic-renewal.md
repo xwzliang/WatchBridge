@@ -53,11 +53,13 @@ WatchBridge uses the chosen hours and has no live alarm-state check. A sleeping
 Mac cannot perform a renewal. The next eligible check is considered when the host
 runs again; there is no guarantee that a locked or unreachable phone can install.
 
-If discovery finds the phone offline or locked before authentication begins,
-iLoader schedules another check after 15 minutes, then 30 minutes, 1 hour,
-2 hours, 4 hours and at most 6 hours between subsequent checks. Pause remains
-effective, and the waiting state survives a normal restart. Keep the phone on
-the local network and unlock it when practical.
+If discovery finds the phone or Watch offline or locked before Apple Account
+authentication begins, iLoader schedules another check after 15 minutes, then
+30 minutes, 1 hour, 2 hours, 4 hours and at most 6 hours between subsequent
+checks. Pause remains effective, and the waiting state survives a normal
+restart. Keep the phone on the local network and unlock it when practical.
+This also covers a temporary disconnect during saved iPhone authentication.
+An unverified device key still requires attention.
 
 Failures after discovery need attention rather than unlimited retries. Account
 verification, rate limiting, certificate or trust problems stop unattended work.

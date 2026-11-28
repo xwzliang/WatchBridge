@@ -717,6 +717,7 @@
     "watch_none_paired": "This iPhone has no paired Watch. Pair one in the Watch app on the iPhone first.",
     "watch_verify_saved_key": "WatchBridge could not verify the Watch’s paired key. Retry with the Watch awake and near the iPhone. If it keeps failing, forget saved Watch trust and pair over USB.",
     "watch_network_phone": "The selected iPhone’s saved Wi-Fi connection did not authenticate. Check it in WatchBridge before checking the Watch.",
+    "watch_network_phone_unavailable": "The iPhone did not answer over Wi-Fi. Bring both devices back in range and try again. Existing trust is kept.",
     "watch_local_pairing_missing": "Connect the iPhone by USB and save Watch trust before checking it over Wi-Fi.",
     "watch_local_pairing_storage": "WatchBridge could not access saved Watch trust. Check this Mac’s Keychain.",
     "watch_multiple": "More than one Watch is paired. This version supports one Watch; confirm the target in the iPhone first.",

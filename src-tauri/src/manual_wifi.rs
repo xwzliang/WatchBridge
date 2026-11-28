@@ -1,6 +1,6 @@
 use crate::{
     device::{DeviceInfo, DeviceInfoMutex},
-    phone_transport::{PhoneIdentity, SavedPhone, WrongPhone},
+    phone_transport::{PhoneIdentity, SavedPhone, WrongPhone, is_disconnect},
 };
 use idevice::{
     Idevice, IdeviceError, IdeviceService,
@@ -82,9 +82,48 @@ fn problem(error: IdeviceError) -> Problem {
         {
             Problem::WrongDevice
         }
-        IdeviceError::NotFound => Problem::NetworkDeviceUnavailable,
+        IdeviceError::NotFound | IdeviceError::DeviceNotFound | IdeviceError::NoEstablishedConnection => {
+            Problem::NetworkDeviceUnavailable
+        }
+        IdeviceError::Socket(ref error) if error.kind() == std::io::ErrorKind::TimedOut => {
+            Problem::TimedOut
+        }
+        IdeviceError::Socket(ref error) if is_disconnect(error) => {
+            Problem::NetworkDeviceUnavailable
+        }
         _ => Problem::ServiceFailed,
     }
+}
+
+fn pinned_phone_error(error: rootcause::Report) -> IdeviceError {
+    use isideload::SideloadError;
+    use std::io::{Error, ErrorKind};
+
+    for cause in error.iter_reports() {
+        let io = match cause.downcast_current_context::<SideloadError>() {
+            Some(SideloadError::IdeviceError(native)) => match native {
+                IdeviceError::PasswordProtected => return IdeviceError::PasswordProtected,
+                IdeviceError::DeviceLocked => return IdeviceError::DeviceLocked,
+                IdeviceError::Timeout => return IdeviceError::Timeout,
+                IdeviceError::NoEstablishedConnection | IdeviceError::DeviceNotFound | IdeviceError::NotFound => {
+                    return IdeviceError::NoEstablishedConnection;
+                }
+                IdeviceError::Socket(io) => Some(io),
+                _ => None,
+            },
+            _ => cause.downcast_current_context::<Error>(),
+        };
+        if let Some(io) = io {
+            if io.kind() == ErrorKind::TimedOut {
+                return IdeviceError::Timeout;
+            }
+            if is_disconnect(io) {
+                return IdeviceError::NoEstablishedConnection;
+            }
+        }
+    }
+    // Unknown TLS and verification failures still stop the renewal.
+    IdeviceError::InvalidHostID
 }
 
 async fn step<T>(
@@ -146,17 +185,7 @@ impl NetworkPhone {
             let connection = self.connect(62078).await?;
             return start_pinned_lockdown_session(connection, &self.pairing)
                 .await
-                .map_err(|error| {
-                    if error.iter_reports().any(|cause| {
-                        matches!(
-                            cause.downcast_current_context::<isideload::SideloadError>(),
-                            Some(isideload::SideloadError::IdeviceError(IdeviceError::Timeout))
-                        )
-                    }) {
-                        return IdeviceError::Timeout;
-                    }
-                    IdeviceError::InvalidHostID
-                });
+                .map_err(pinned_phone_error);
         }
         let mut lockdown = LockdownClient::connect(self).await?;
         lockdown.start_session(&self.pairing).await?;
@@ -461,6 +490,44 @@ where
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn pinned_phone_session_distinguishes_transient_disconnects_from_rejected_trust() {
+        use isideload::SideloadError;
+        use rootcause::report;
+        use std::io::{Error, ErrorKind};
+
+        for (error, expected) in [
+            (IdeviceError::DeviceLocked, Problem::DeviceLocked),
+            (IdeviceError::PasswordProtected, Problem::DeviceLocked),
+            (IdeviceError::Timeout, Problem::TimedOut),
+            (IdeviceError::NoEstablishedConnection, Problem::NetworkDeviceUnavailable),
+            (
+                IdeviceError::Socket(ErrorKind::ConnectionReset.into()),
+                Problem::NetworkDeviceUnavailable,
+            ),
+            (IdeviceError::InvalidHostID, Problem::TrustRejected),
+            (IdeviceError::UserDeniedPairing, Problem::TrustRejected),
+        ] {
+            let cause = report!(SideloadError::IdeviceError(error)).into();
+            assert_eq!(problem(pinned_phone_error(cause)), expected);
+        }
+
+        for (kind, expected) in [
+            (ErrorKind::UnexpectedEof, Problem::NetworkDeviceUnavailable),
+            (ErrorKind::HostUnreachable, Problem::NetworkDeviceUnavailable),
+            (ErrorKind::TimedOut, Problem::TimedOut),
+            (ErrorKind::InvalidData, Problem::TrustRejected),
+        ] {
+            // rustls surfaces a failed key verification as InvalidData.
+            let cause = report!(Error::from(kind)).into();
+            assert_eq!(problem(pinned_phone_error(cause)), expected);
+        }
+        assert_eq!(
+            problem(IdeviceError::Socket(ErrorKind::ConnectionAborted.into())),
+            Problem::NetworkDeviceUnavailable,
+        );
+    }
 
     #[tokio::test]
     async fn manual_phone_check_accepts_working_afc_without_remote_pairing_advertisement() {
