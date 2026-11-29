@@ -740,6 +740,8 @@
     "watch_session_unavailable": "The Watch did not answer the developer connection. Wake it and try again when it is near the iPhone. Existing trust is kept.",
     "watch_phone_pairing": "Could not read the iPhone pairing information.",
     "watch_pair_denied": "The Watch rejected the trust request. Unlock the Watch, keep the screen on, wait about a minute and click “Pair Watch” again. If it still fails, restart the Watch by holding the side button and the Digital Crown.",
+    "watch_pair_timeout": "The Watch did not finish pairing in time. Keep it unlocked and awake while confirming Trust if prompted, then try again.",
+    "watch_pair_failed": "Watch pairing failed. Check that the Watch is awake and connected to the iPhone before trying again.",
     "watch_pair_incomplete": "Watch pairing did not finish. Unlock the Watch, confirm the trust prompt, and try again.",
     "watch_target_invalid": "Could not verify the target Watch.",
     "watch_forward_mismatch": "The relay target does not match the selected Watch. Disconnect and try again.",

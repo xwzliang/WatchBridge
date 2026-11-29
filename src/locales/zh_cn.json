@@ -430,6 +430,8 @@
     "watch_session_unavailable": "手表未响应开发者连接。请唤醒手表，靠近 iPhone 后重试。已有的信任记录仍会保留。",
     "watch_phone_pairing": "无法读取 iPhone 配对信息。",
     "watch_pair_denied": "手表拒绝了信任请求。请解锁手表并保持亮屏，等待约 1 分钟后重新点击“配对手表”；若仍然失败，长按侧边按钮与数码表冠重启手表后再试。",
+    "watch_pair_timeout": "手表配对超时。请保持手表解锁和亮屏，如出现提示，请确认信任后重试。",
+    "watch_pair_failed": "手表配对失败。请确认手表亮屏且已连接 iPhone，然后重试。",
     "watch_pair_incomplete": "手表配对未完成。请解锁手表并确认信任提示，然后重试。",
     "watch_target_invalid": "无法验证目标手表。",
     "watch_forward_mismatch": "转发目标与选择的手表不一致，请断开连接后重试。",

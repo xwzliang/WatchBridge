@@ -64,6 +64,14 @@ the same Keychain access identity.
 Verify again with `--check-saved-watch-usb` in a fresh process. A
 `watchConnectionVerified` value of true confirms a live developer session
 using saved trust. Check `watchDeveloperMode` before starting a paired install.
+
+If pairing reports `deviceLocked`, unlock the Watch and keep its screen on.
+`watchTrustPending` means the device reported an unanswered prompt.
+`watchPairingTimedOut` means the pairing attempt exceeded its time limit.
+`watchSessionUnavailable` means the Watch connection dropped during pairing.
+`watchPairingFailed` is used for other errors. The command omits device error
+payloads, pairing records and Keychain data.
+
 After USB works, check the saved Wi-Fi connection separately.
 
 ## Record the first paired install

@@ -36,6 +36,8 @@ enum Blocker {
     UsbPhoneUnverified,
     WatchTrustPending,
     WatchTrustDenied,
+    WatchPairingTimedOut,
+    WatchPairingFailed,
     CompanionServiceUnavailable,
     CompanionRegistryUnavailable,
     NoWatchInRegistry,
@@ -104,6 +106,8 @@ fn watch_blocker(error: AppError) -> Blocker {
         "err.watch_multiple" => Blocker::MultipleWatchesInRegistry,
         "err.watch_locked" => Blocker::DeviceLocked,
         "err.watch_pair_incomplete" => Blocker::WatchTrustPending,
+        "err.watch_pair_timeout" => Blocker::WatchPairingTimedOut,
+        "err.watch_pair_failed" => Blocker::WatchPairingFailed,
         "err.watch_pair_denied" | "err.watch_denied_retry" => Blocker::WatchTrustDenied,
         "err.watch_local_pairing_storage" => Blocker::KeychainUnavailable,
         "err.watch_trust_lost" | "err.watch_verify_saved_key" => Blocker::SavedWatchTrustUnverified,
@@ -250,6 +254,23 @@ mod tests {
                 AppError::Misc(native.into()),
             ));
             assert_eq!(serde_json::to_value(report).unwrap()["blocker"], expected);
+        }
+    }
+
+    #[test]
+    fn reports_distinct_wired_watch_pairing_obstacles() {
+        for (native, expected) in [
+            ("err.watch_locked", "deviceLocked"),
+            ("err.watch_pair_incomplete", "watchTrustPending"),
+            ("err.watch_pair_denied", "watchTrustDenied"),
+            ("err.watch_pair_timeout", "watchPairingTimedOut"),
+            ("err.watch_pair_failed", "watchPairingFailed"),
+            ("err.watch_session_unavailable", "watchSessionUnavailable"),
+        ] {
+            let report = ResultReport::blocked(watch_blocker(AppError::Misc(native.into())));
+            let json = serde_json::to_value(report).unwrap();
+            assert_eq!(json["blocker"], expected);
+            assert_eq!(json["watchConnectionVerified"], false);
         }
     }
 

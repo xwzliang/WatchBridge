@@ -414,6 +414,22 @@ impl WatchTrustFailure {
     }
 }
 
+fn watch_pairing_error(error: IdeviceError) -> AppError {
+    fail(match error {
+        IdeviceError::UserDeniedPairing => "err.watch_pair_denied",
+        IdeviceError::PairingDialogResponsePending => "err.watch_pair_incomplete",
+        IdeviceError::PasswordProtected | IdeviceError::DeviceLocked => "err.watch_locked",
+        IdeviceError::Socket(_)
+        | IdeviceError::NoEstablishedConnection
+        | IdeviceError::DeviceNotFound => "err.watch_session_unavailable",
+        IdeviceError::Timeout => "err.watch_pair_timeout",
+        _ => {
+            tracing::warn!(target: "watch_setup", code = error.code(), "watch pairing failed");
+            "err.watch_pair_failed"
+        }
+    })
+}
+
 async fn establish_foreground_session(
     connection: Idevice,
     provider: &impl IdeviceProvider,
@@ -452,8 +468,8 @@ async fn establish_foreground_session(
     .await;
     let pairing = match result {
         Ok(Ok(record)) => record,
-        Ok(Err(IdeviceError::UserDeniedPairing)) => return Err(fail("err.watch_pair_denied")),
-        _ => return Err(fail("err.watch_pair_incomplete")),
+        Ok(Err(error)) => return Err(watch_pairing_error(error)),
+        Err(_) => return Err(fail("err.watch_pair_timeout")),
     };
     if pinned {
         let lockdown = start_pinned_lockdown_session(lockdown.idevice, &pairing)
@@ -622,6 +638,27 @@ mod tests {
         assert_eq!(Failure::from_device(&IdeviceError::PasswordProtected), Failure::Locked);
         assert_eq!(Failure::from_device(&IdeviceError::InvalidHostID), Failure::Rejected);
         assert_eq!(Failure::from_device(&IdeviceError::UnexpectedResponse("test".into())), Failure::Verification);
+    }
+
+    #[test]
+    fn watch_pairing_distinguishes_lock_prompt_and_transport_failure() {
+        for (device_error, code) in [
+            (IdeviceError::PasswordProtected, "err.watch_locked"),
+            (IdeviceError::DeviceLocked, "err.watch_locked"),
+            (IdeviceError::PairingDialogResponsePending, "err.watch_pair_incomplete"),
+            (IdeviceError::UserDeniedPairing, "err.watch_pair_denied"),
+            (IdeviceError::Timeout, "err.watch_pair_timeout"),
+            (
+                IdeviceError::Socket(std::io::ErrorKind::UnexpectedEof.into()),
+                "err.watch_session_unavailable",
+            ),
+            (
+                IdeviceError::UnexpectedResponse("private native payload".into()),
+                "err.watch_pair_failed",
+            ),
+        ] {
+            assert_eq!(watch_pairing_error(device_error).to_string(), code);
+        }
     }
 
     #[test]
