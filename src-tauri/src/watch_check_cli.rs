@@ -90,7 +90,7 @@ impl ResultReport {
             SavedWatchConnectionError::Registry(error) => Self::blocked(watch_blocker(error)),
             SavedWatchConnectionError::Keychain(_) => Self::blocked(Blocker::KeychainUnavailable),
             SavedWatchConnectionError::MissingTrust => Self::blocked(Blocker::SavedWatchTrustMissing),
-            SavedWatchConnectionError::Receiver(_) => Self::blocked(Blocker::WatchSessionUnavailable),
+            error @ SavedWatchConnectionError::Receiver(_) => Self::blocked(watch_blocker(error.into())),
         }
     }
 }
@@ -111,7 +111,8 @@ fn watch_blocker(error: AppError) -> Blocker {
         "err.watch_pair_denied" | "err.watch_denied_retry" => Blocker::WatchTrustDenied,
         "err.watch_local_pairing_storage" => Blocker::KeychainUnavailable,
         "err.watch_trust_lost" | "err.watch_verify_saved_key" => Blocker::SavedWatchTrustUnverified,
-        "err.watch_session_unavailable" | "err.watch_service_timeout" => Blocker::WatchSessionUnavailable,
+        "err.watch_session_unavailable" | "err.watch_service_timeout" | "err.watch_forward_unsupported"
+        | "err.watch_dev_mode_read" => Blocker::WatchSessionUnavailable,
         _ => Blocker::PairedWatchUnavailable,
     }
 }

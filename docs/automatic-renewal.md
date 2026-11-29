@@ -72,6 +72,11 @@ If pairing reports `deviceLocked`, unlock the Watch and keep its screen on.
 `watchPairingFailed` is used for other errors. The command omits device error
 payloads, pairing records and Keychain data.
 
+Saved-trust checks use separate CompanionProxy connections for reading the
+registry and starting the forwarded Watch session. Some iPhones close the
+registry connection after its reply. Forwarding still requires the selected
+Watch to match the registry and the saved key.
+
 After USB works, check the saved Wi-Fi connection separately.
 
 ## Record the first paired install

@@ -42,23 +42,43 @@ fn require_bound_watch(
     }
 }
 
+async fn forward_watch_lockdown<F, Fut>(
+    mut connect: F,
+    expected_watch: &str,
+    pairing_id: Option<&str>,
+) -> Result<u16, Report>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<CompanionProxy, Report>>,
+{
+    let registry = {
+        let mut proxy = connect().await?;
+        watch_step(proxy.get_device_registry()).await?
+    };
+    require_bound_watch(&registry, pairing_id, expected_watch)?;
+    // The phone can close the registry socket after its reply. Open a fresh
+    // CompanionProxy client for forwarding, as foreground Watch setup does.
+    let mut proxy = connect().await?;
+    watch_step(proxy.start_forwarding_service_port(
+        WATCH_LOCKDOWN_PORT,
+        Some(WATCH_LOCKDOWN_SERVICE),
+        None,
+    ))
+    .await
+}
+
 async fn run(
     phone: &impl IdeviceProvider,
     expected_watch: &str,
     pairing: &PairingFile,
     operation: Operation<'_>,
 ) -> Result<SavedWatchStatus, Report> {
-    let forwarded_port = {
-        let mut proxy = watch_step(CompanionProxy::connect(phone)).await?;
-        let registry = watch_step(proxy.get_device_registry()).await?;
-        require_bound_watch(&registry, pairing.udid.as_deref(), expected_watch)?;
-        watch_step(proxy.start_forwarding_service_port(
-            WATCH_LOCKDOWN_PORT,
-            Some(WATCH_LOCKDOWN_SERVICE),
-            None,
-        ))
-        .await?
-    };
+    let forwarded_port = forward_watch_lockdown(
+        || watch_step(CompanionProxy::connect(phone)),
+        expected_watch,
+        pairing.udid.as_deref(),
+    )
+    .await?;
     let result = async {
         let connection = connect_forwarded_watch_port(phone, forwarded_port, "lockdown").await?;
         let mut lockdown = start_pinned_lockdown_session(connection, pairing)
@@ -133,7 +153,48 @@ pub async fn install_saved_watch_apps(
 
 #[cfg(test)]
 mod tests {
-    use super::require_bound_watch;
+    use super::{CompanionProxy, forward_watch_lockdown, require_bound_watch};
+    use idevice::Idevice;
+    use plist::{Dictionary, Value};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn single_command_proxy(command: &'static str, response: Dictionary) -> CompanionProxy {
+        let (client, mut server) = tokio::io::duplex(4096);
+        tokio::spawn(async move {
+            let length = server.read_u32().await.unwrap() as usize;
+            let mut payload = vec![0; length];
+            server.read_exact(&mut payload).await.unwrap();
+            let request: Dictionary = plist::from_bytes(&payload).unwrap();
+            assert_eq!(request.get("Command").and_then(Value::as_string), Some(command));
+            let mut response_xml = Vec::new();
+            plist::to_writer_xml(&mut response_xml, &response).unwrap();
+            server.write_u32(response_xml.len().try_into().unwrap()).await.unwrap();
+            server.write_all(&response_xml).await.unwrap();
+        });
+        CompanionProxy::new(Idevice::new(Box::new(client), "mock phone"))
+    }
+
+    #[tokio::test]
+    async fn forwarding_uses_a_fresh_proxy_when_registry_socket_closes_after_reply() {
+        let registry = single_command_proxy(
+            "GetDeviceRegistry",
+            Dictionary::from_iter([("PairedDevicesArray", Value::Array(vec!["watch-a".into()]))]),
+        );
+        let forwarding = single_command_proxy(
+            "StartForwardingServicePort",
+            Dictionary::from_iter([("CompanionProxyServicePort", Value::Integer(34567.into()))]),
+        );
+        let mut sockets = [registry, forwarding].into_iter();
+        let opened = forward_watch_lockdown(
+            || std::future::ready(Ok(sockets.next().expect("unexpected proxy connection"))),
+            "watch-a",
+            Some("watch-a"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(opened, 34567);
+        assert!(sockets.next().is_none());
+    }
 
     #[test]
     fn requires_the_enrolled_watch_in_both_the_registry_and_pairing_record() {
