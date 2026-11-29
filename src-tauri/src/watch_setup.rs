@@ -42,9 +42,9 @@ pub enum Action {
 pub struct WatchStatus {
     name: String,
     paired: bool,
-    developer_mode: Option<bool>,
+    pub(crate) developer_mode: Option<bool>,
     switch_revealed: bool,
-    trust_saved: bool,
+    pub(crate) trust_saved: bool,
 }
 
 fn fail(message: &str) -> AppError {
@@ -322,23 +322,33 @@ pub(crate) async fn connect_saved_watch(
     phone_id: &str,
     expected_watch: Option<&str>,
 ) -> Result<SavedWatchConnection, SavedWatchConnectionError> {
+    let phone = crate::manual_wifi::connect_saved_phone_pinned(phone_id, &mut Default::default())
+        .await
+        .map_err(SavedWatchConnectionError::Phone)?;
+    let (watch_id, pairing, status) = authenticate_saved_watch(&phone.provider, phone_id, expected_watch).await?;
+    Ok(SavedWatchConnection { phone, watch_id, pairing, status })
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) async fn authenticate_saved_watch(
+    provider: &impl IdeviceProvider,
+    phone_id: &str,
+    expected_watch: Option<&str>,
+) -> Result<(String, PairingFile, isideload::sideload::watch_install::SavedWatchStatus), SavedWatchConnectionError> {
     use isideload::sideload::watch_install::check_saved_watch;
     use SavedWatchConnectionError as Error;
 
-    let phone = crate::manual_wifi::connect_saved_phone_pinned(phone_id, &mut Default::default())
-        .await
-        .map_err(Error::Phone)?;
     let watch_id = match expected_watch {
         Some(id) => id.to_owned(),
-        None => paired_watch_id(&phone.provider).await.map_err(Error::Registry)?,
+        None => paired_watch_id(provider).await.map_err(Error::Registry)?,
     };
     let pairing = renewal_pairing::load(phone_id, &watch_id)
         .map_err(Error::Keychain)?
         .ok_or(Error::MissingTrust)?;
-    let status = check_saved_watch(&phone.provider, &watch_id, &pairing)
+    let status = check_saved_watch(provider, &watch_id, &pairing)
         .await
         .map_err(Error::Receiver)?;
-    Ok(SavedWatchConnection { phone, watch_id, pairing, status })
+    Ok((watch_id, pairing, status))
 }
 
 #[cfg(target_os = "macos")]
@@ -493,9 +503,19 @@ pub async fn prepare_watch(
         ));
     }
     let provider = get_provider(&selected).await?;
-    let watch_id = paired_watch_id(&provider).await?;
-    let cache_key = (selected.udid, watch_id.clone());
-    let save_trust = action == Action::Pair && save_trust.unwrap_or(false);
+    prepare_usb_watch(&provider, &selected.udid, &sessions, action, save_trust.unwrap_or(false)).await
+}
+
+pub(crate) async fn prepare_usb_watch(
+    provider: &impl IdeviceProvider,
+    phone_id: &str,
+    sessions: &WatchSessions,
+    action: Action,
+    save_trust: bool,
+) -> Result<WatchStatus, AppError> {
+    let watch_id = paired_watch_id(provider).await?;
+    let cache_key = (phone_id.to_owned(), watch_id.clone());
+    let save_trust = action == Action::Pair && save_trust;
     if action == Action::ForgetSavedTrust {
         #[cfg(target_os = "macos")]
         renewal_pairing::forget(&cache_key.0, &watch_id)?;
@@ -532,12 +552,12 @@ pub async fn prepare_watch(
     if action == Action::Reveal && cached.is_none() {
         return Err(fail("err.watch_pair_first"));
     }
-    let port = forward(&provider, LOCKDOWN, "com.apple.mobile.lockdownd").await?;
+    let port = forward(provider, LOCKDOWN, "com.apple.mobile.lockdownd").await?;
     let result = async {
         let pinned = trust_saved || (cfg!(target_os = "macos") && save_trust);
-        let connection = connect_forwarded(&provider, port).await?;
+        let connection = connect_forwarded(provider, port).await?;
         let (mut lockdown, pairing, legacy) =
-            establish_foreground_session(connection, &provider, &sessions, &cache_key, cached, action, pinned)
+            establish_foreground_session(connection, provider, sessions, &cache_key, cached, action, pinned)
                 .await?;
         verify_watch_target(&mut lockdown, &watch_id).await?;
         let name = watch_name(&mut lockdown).await;
@@ -558,9 +578,9 @@ pub async fn prepare_watch(
         if action == Action::Reveal && !enabled {
             let (remote_port, ssl) =
                 step("err.watch_dev_service_start", lockdown.start_service(AMFI)).await?;
-            let local_port = forward(&provider, remote_port, AMFI).await?;
+            let local_port = forward(provider, remote_port, AMFI).await?;
             let result = async {
-                let mut connection = connect_forwarded(&provider, local_port).await?;
+                let mut connection = connect_forwarded(provider, local_port).await?;
                 if ssl {
                     step(
                         "err.watch_secure_session",
@@ -575,7 +595,7 @@ pub async fn prepare_watch(
                 .await
             }
             .await;
-            finish(result, close_forward(&provider, remote_port)).await?;
+            finish(result, close_forward(provider, remote_port)).await?;
             revealed = true;
         }
         Ok(WatchStatus {
@@ -587,7 +607,7 @@ pub async fn prepare_watch(
         })
     }
     .await;
-    finish(result, close_forward(&provider, LOCKDOWN)).await
+    finish(result, close_forward(provider, LOCKDOWN)).await
 }
 
 #[cfg(test)]

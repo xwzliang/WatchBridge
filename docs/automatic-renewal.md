@@ -39,6 +39,33 @@ Watch session. A different exit status includes a typed blocker in the JSON.
 watch identifier over Wi-Fi. They occur before the saved Watch key is loaded.
 Use the install and post-expiry checks below to confirm renewal.
 
+### Verify or save Watch trust over USB
+
+Run the local, source-built WatchBridge executable with the wired iPhone
+hardware identifier. Keep the iPhone on USB and unlock the Watch. The two
+commands use the same install lock and Watch checks as the desktop app.
+
+```sh
+watchbridge="/path/to/WatchBridge.app/Contents/MacOS/iloader"
+app_data="$HOME/Library/Application Support/io.github.xwzliang.watchbridge-local"
+"$watchbridge" --check-saved-watch-usb "$iphone_udid" "$app_data"
+```
+
+If the check returns `savedWatchTrustMissing`, request trust from the same
+executable. Tap **Trust** on the Watch if prompted. This explicit action
+verifies the exact selected iPhone and Watch and saves the record in the
+Mac Keychain. Reuse this local WatchBridge build for the paired install to keep
+the same Keychain access identity.
+
+```sh
+"$watchbridge" --pair-watch-usb "$iphone_udid" "$app_data"
+```
+
+Verify again with `--check-saved-watch-usb` in a fresh process. A
+`watchConnectionVerified` value of true confirms a live developer session
+using saved trust. Check `watchDeveloperMode` before starting a paired install.
+After USB works, check the saved Wi-Fi connection separately.
+
 ## Record the first paired install
 
 The main **Sign and install** flow shows an **Installation receipt** after the

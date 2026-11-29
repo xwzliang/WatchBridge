@@ -1,9 +1,16 @@
 //! A terminal entry point for the same saved-trust check the desktop app uses.
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     path::Path,
+    time::Duration,
 };
 
+use idevice::{
+    lockdown::LockdownClient,
+    provider::{IdeviceProvider, UsbmuxdProvider},
+    usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdDevice},
+};
+use isideload::sideload::lockdown_tls::start_pinned_lockdown_session;
 use security_framework::os::macos::keychain::SecKeychain;
 use serde::Serialize;
 
@@ -11,7 +18,10 @@ use crate::{
     error::AppError,
     install_lock::InstallLease,
     manual_wifi::Problem,
-    watch_setup::{SavedWatchConnectionError, connect_saved_watch},
+    watch_setup::{
+        Action, SavedWatchConnectionError, WatchSessions, authenticate_saved_watch,
+        connect_saved_watch, prepare_usb_watch,
+    },
 };
 
 #[derive(Debug, Serialize)]
@@ -22,6 +32,10 @@ enum Blocker {
     WatchBridgeBusy,
     KeychainUnavailable,
     PhoneConnectionFailed,
+    UsbPhoneUnavailable,
+    UsbPhoneUnverified,
+    WatchTrustPending,
+    WatchTrustDenied,
     CompanionServiceUnavailable,
     CompanionRegistryUnavailable,
     NoWatchInRegistry,
@@ -29,6 +43,7 @@ enum Blocker {
     DeviceLocked,
     PairedWatchUnavailable,
     SavedWatchTrustMissing,
+    SavedWatchTrustUnverified,
     WatchSessionUnavailable,
     WatchDeveloperModeDisabled,
 }
@@ -70,7 +85,7 @@ impl ResultReport {
                 phone_problem: Some(reason),
                 ..Self::blocked(Blocker::PhoneConnectionFailed)
             },
-            SavedWatchConnectionError::Registry(error) => Self::blocked(registry_blocker(error)),
+            SavedWatchConnectionError::Registry(error) => Self::blocked(watch_blocker(error)),
             SavedWatchConnectionError::Keychain(_) => Self::blocked(Blocker::KeychainUnavailable),
             SavedWatchConnectionError::MissingTrust => Self::blocked(Blocker::SavedWatchTrustMissing),
             SavedWatchConnectionError::Receiver(_) => Self::blocked(Blocker::WatchSessionUnavailable),
@@ -78,7 +93,7 @@ impl ResultReport {
     }
 }
 
-fn registry_blocker(error: AppError) -> Blocker {
+fn watch_blocker(error: AppError) -> Blocker {
     let AppError::Misc(code) = error else {
         return Blocker::PairedWatchUnavailable;
     };
@@ -88,11 +103,79 @@ fn registry_blocker(error: AppError) -> Blocker {
         "err.watch_none_paired" => Blocker::NoWatchInRegistry,
         "err.watch_multiple" => Blocker::MultipleWatchesInRegistry,
         "err.watch_locked" => Blocker::DeviceLocked,
+        "err.watch_pair_incomplete" => Blocker::WatchTrustPending,
+        "err.watch_pair_denied" | "err.watch_denied_retry" => Blocker::WatchTrustDenied,
+        "err.watch_local_pairing_storage" => Blocker::KeychainUnavailable,
+        "err.watch_trust_lost" | "err.watch_verify_saved_key" => Blocker::SavedWatchTrustUnverified,
+        "err.watch_session_unavailable" | "err.watch_service_timeout" => Blocker::WatchSessionUnavailable,
         _ => Blocker::PairedWatchUnavailable,
     }
 }
 
-fn check(arguments: Vec<OsString>) -> ResultReport {
+#[derive(Clone, Copy)]
+enum Operation {
+    CheckWifi,
+    CheckUsb,
+    PairUsb,
+}
+
+fn exact_usb_phone<'a>(devices: &'a [UsbmuxdDevice], identifier: &str) -> Option<&'a UsbmuxdDevice> {
+    let mut matches = devices.iter().filter(|device| {
+        device.udid == identifier && device.connection_type == Connection::Usb
+    });
+    let phone = matches.next()?;
+    matches.next().is_none().then_some(phone)
+}
+
+async fn verified_usb_phone(identifier: &str) -> Result<(UsbmuxdProvider, LockdownClient), Blocker> {
+    let address = UsbmuxdAddr::default();
+    let mut daemon = address.connect(0).await.map_err(|_| Blocker::UsbPhoneUnavailable)?;
+    let devices = daemon.get_devices().await.map_err(|_| Blocker::UsbPhoneUnavailable)?;
+    let phone = exact_usb_phone(&devices, identifier).ok_or(Blocker::UsbPhoneUnavailable)?;
+    let provider = phone.to_provider(address, "WatchBridge");
+    let pairing = provider.get_pairing_file().await.map_err(|_| Blocker::UsbPhoneUnverified)?;
+    let connection = provider.connect(62078).await.map_err(|_| Blocker::UsbPhoneUnavailable)?;
+    let mut lockdown = start_pinned_lockdown_session(connection, &pairing)
+        .await
+        .map_err(|_| Blocker::UsbPhoneUnverified)?;
+    let identity = lockdown.get_value(Some("UniqueDeviceID"), None)
+        .await
+        .map_err(|_| Blocker::UsbPhoneUnverified)?;
+    if identity.as_string() != Some(identifier) {
+        return Err(Blocker::UsbPhoneUnverified);
+    }
+    Ok((provider, lockdown))
+}
+
+async fn run_operation(operation: Operation, identifier: &str) -> ResultReport {
+    if let Operation::CheckWifi = operation {
+        return match connect_saved_watch(identifier, None).await {
+            Ok(watch) => ResultReport::connected(watch.status.developer_mode),
+            Err(error) => ResultReport::failed(error),
+        };
+    }
+    let (provider, _lockdown) = match tokio::time::timeout(Duration::from_secs(15), verified_usb_phone(identifier)).await {
+        Ok(Ok(phone)) => phone,
+        Ok(Err(blocker)) => return ResultReport::blocked(blocker),
+        Err(_) => return ResultReport::blocked(Blocker::UsbPhoneUnavailable),
+    };
+    if let Operation::PairUsb = operation {
+        return match prepare_usb_watch(&provider, identifier, &WatchSessions::default(), Action::Pair, true).await {
+            Ok(watch) if watch.trust_saved => match watch.developer_mode {
+                Some(mode) => ResultReport::connected(mode),
+                None => ResultReport::blocked(Blocker::WatchSessionUnavailable),
+            },
+            Ok(_) => ResultReport::blocked(Blocker::SavedWatchTrustMissing),
+            Err(error) => ResultReport::blocked(watch_blocker(error)),
+        };
+    }
+    match authenticate_saved_watch(&provider, identifier, None).await {
+        Ok((_, _, watch)) => ResultReport::connected(watch.developer_mode),
+        Err(error) => ResultReport::failed(error),
+    }
+}
+
+fn check(operation: Operation, arguments: Vec<OsString>) -> ResultReport {
     let [identifier, app_data] = arguments.as_slice() else {
         return ResultReport::blocked(Blocker::InvalidArguments);
     };
@@ -112,18 +195,19 @@ fn check(arguments: Vec<OsString>) -> ResultReport {
     let Ok(_keychain) = SecKeychain::disable_user_interaction() else {
         return ResultReport::blocked(Blocker::KeychainUnavailable);
     };
-    match tauri::async_runtime::block_on(connect_saved_watch(identifier, None)) {
-        Ok(watch) => ResultReport::connected(watch.status.developer_mode),
-        Err(error) => ResultReport::failed(error),
-    }
+    tauri::async_runtime::block_on(run_operation(operation, identifier))
 }
 
 /// Returns None for ordinary desktop launches and true for a Watch ready to install.
 pub fn run(mut arguments: impl Iterator<Item = OsString>) -> Option<bool> {
-    if arguments.next().as_deref() != Some(OsStr::new("--check-saved-watch")) {
-        return None;
-    }
-    let report = check(arguments.collect());
+    let command = arguments.next()?;
+    let operation = match command.to_str()? {
+        "--check-saved-watch" => Operation::CheckWifi,
+        "--check-saved-watch-usb" => Operation::CheckUsb,
+        "--pair-watch-usb" => Operation::PairUsb,
+        _ => return None,
+    };
+    let report = check(operation, arguments.collect());
     println!("{}", serde_json::to_string(&report).expect("could not encode Watch status"));
     Some(report.blocker.is_none())
 }
@@ -170,8 +254,23 @@ mod tests {
     }
 
     #[test]
+    fn usb_selection_requires_one_exact_wired_device() {
+        let make = |identifier: &str, connection_type, device_id| UsbmuxdDevice {
+            udid: identifier.into(),
+            connection_type,
+            device_id,
+        };
+        let wifi = make("phone-a", Connection::Network("192.0.2.1".parse().unwrap()), 1);
+        let other = make("phone-b", Connection::Usb, 2);
+        assert!(exact_usb_phone(&[wifi.clone(), other], "phone-a").is_none());
+        let usb = make("phone-a", Connection::Usb, 3);
+        assert_eq!(exact_usb_phone(&[wifi, usb.clone()], "phone-a").unwrap().device_id, 3);
+        assert!(exact_usb_phone(&[usb.clone(), usb], "phone-a").is_none());
+    }
+
+    #[test]
     fn rejects_bad_identifiers_before_opening_a_connection() {
-        let report = check(vec!["invalid-device".into(), "/tmp".into()]);
+        let report = check(Operation::PairUsb, vec!["invalid-device".into(), "/tmp".into()]);
         assert!(matches!(report.blocker, Some(Blocker::InvalidArguments)));
     }
 }
