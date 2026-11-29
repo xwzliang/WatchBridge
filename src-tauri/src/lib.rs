@@ -24,6 +24,10 @@ mod renewal_report;
 mod wifi_pairing;
 mod wifi_rsd;
 mod watch_setup;
+#[cfg(target_os = "macos")]
+mod watch_check_cli;
+#[cfg(target_os = "macos")]
+pub use watch_check_cli::run as check_saved_watch_cli;
 
 use crate::{
     account::{

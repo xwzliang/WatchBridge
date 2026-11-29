@@ -17,5 +17,9 @@ fn main() {
         .install_default()
         .expect("Failed to install rustls crypto provider");
     isideload::init().expect("Failed to initialize error reporting");
+    #[cfg(target_os = "macos")]
+    if let Some(status) = iloader_lib::check_saved_watch_cli(std::env::args_os().skip(1)) {
+        std::process::exit(if status { 0 } else { 1 });
+    }
     iloader_lib::run()
 }

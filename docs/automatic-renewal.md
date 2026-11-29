@@ -14,6 +14,31 @@ A check can fail because the Watch is locked, briefly unavailable, or unable to 
 
 For a foreground paired renewal, select the iPhone's Network entry and open **Settings and logs**. Under **Your apps**, open troubleshooting and enable **Renew a paired app using saved Watch trust**. Choose the original paired IPA. This path checks both device keys before signing, reuses the existing certificate, and reports the phone and Watch installation results separately. Run the first check and renewal while the devices are unlocked and the Watch alarm is idle. Hardware validation is still pending.
 
+### Check the saved connection from the terminal
+
+The local macOS executable accepts the iPhone's hardware identifier and the
+same application data directory as the desktop build.
+
+```sh
+./src-tauri/target/release/iloader --check-saved-watch "$iphone_udid" \
+  "$HOME/Library/Application Support/io.github.xwzliang.watchbridge-local"
+```
+
+The command uses the macOS device daemon's Network entry and authenticates
+both devices with their saved keys. It shares the desktop install lock.
+It keeps Keychain lookups noninteractive within the command's process. The
+JSON reports verified connectivity, Developer Mode and fixed blocker codes.
+A blocked key lookup returns `keychainUnavailable`. The probe ends after
+checking Developer Mode.
+
+Exit status 0 confirms that the Watch session connected and Developer Mode
+was enabled. Use `watchConnectionVerified` to identify a verified live
+Watch session. A different exit status includes a typed blocker in the JSON.
+`phoneConnectionFailed` can include a more specific `phoneProblem`.
+`savedWatchTrustMissing` calls for the USB trust setup above. The companion service and registry blockers mean the check could not obtain a
+watch identifier over Wi-Fi. They occur before the saved Watch key is loaded.
+Use the install and post-expiry checks below to confirm renewal.
+
 ## Record the first paired install
 
 The main **Sign and install** flow shows an **Installation receipt** after the
