@@ -8,6 +8,11 @@ use tracing::warn;
 
 use crate::error::AppError;
 
+#[cfg(target_os = "macos")]
+mod macos_vault;
+#[cfg(target_os = "macos")]
+pub(crate) use macos_vault::configure as configure_vault;
+
 /// Credential Manager service name. Deliberately different from the original
 /// iloader's "iloader", so this fork never reads or overwrites its saved data.
 pub(crate) const KEYRING_SERVICE: &str = "io.github.xwzliang.watchbridge-local";
@@ -37,6 +42,13 @@ pub fn keyring_available() -> bool {
     !FORCE_DISABLE_KEYRING.load(Ordering::Relaxed) && check_keyring_available()
 }
 
+#[cfg(target_os = "macos")]
+fn check_keyring_available() -> bool {
+    use security_framework::os::macos::keychain::{SecKeychain, SecPreferencesDomain};
+    SecKeychain::default_for_domain(SecPreferencesDomain::User).is_ok()
+}
+
+#[cfg(not(target_os = "macos"))]
 fn check_keyring_available() -> bool {
     let entry = keyring::Entry::new(KEYRING_SERVICE, "test");
     if let Ok(entry) = entry {

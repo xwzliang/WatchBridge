@@ -200,6 +200,7 @@ fn check(operation: Operation, arguments: Vec<OsString>) -> ResultReport {
     let Ok(_keychain) = SecKeychain::disable_user_interaction() else {
         return ResultReport::blocked(Blocker::KeychainUnavailable);
     };
+    crate::secure_storage::configure_vault(app_data, false);
     tauri::async_runtime::block_on(run_operation(operation, identifier))
 }
 

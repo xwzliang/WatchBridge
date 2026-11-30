@@ -6,6 +6,10 @@ On macOS, both interactive sign-in and renewal obtain device authentication head
 
 On macOS, the optional Watch trust setting stores the authenticated Watch pairing record in the local login Keychain. Saving it requires foreground USB setup and an identity read from the authenticated Watch. Before saving or reusing the record, WatchBridge requires encrypted Lockdown and verifies that the Watch holds the recorded public key. A record is indexed by both device identities and can be cleared with **Forget saved Watch trust** while that iPhone is selected over USB. Watch preparation can reuse it after restarting WatchBridge. Automatic companion renewal still requires the unattended install route.
 
+WatchBridge's macOS builds store its saved passwords, signing state and Watch trust in one login Keychain item named `io.github.xwzliang.watchbridge-local.vault`. An **Always Allow** approval for this item covers the saved data used by that build. The desktop app copies older records into the shared item as it reads them. Keychain may ask separately for access to an old item during this transition. Existing copies remain available for rollback, and removing a saved record clears its old copy as well. Terminal read-only checks can read older records without migrating them.
+
+Set `WATCHBRIDGE_MAC_SIGNING_IDENTITY` to a specific usable signing identity when building WatchBridge for continued local use. Keep the same signing identity and application identifier across rebuilds so macOS can recognize the app that received the approval. The default ad hoc signature identifies a specific build.
+
 The Bun lock and Cargo lock update dependencies involved in the desktop TLS path, SRP, IPA packaging and the frontend build. Public registry advisory scans cover known findings in those registries. They do not cover the separately sourced signing dependency or verify a live sign-in.
 
 For a local macOS build, verify the revision, use the locked dependencies and run:

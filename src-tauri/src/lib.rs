@@ -57,11 +57,13 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::new().build())
         .setup(|app| {
-            let log_dir = app
+            let app_data = app
                 .path()
                 .app_data_dir()
-                .expect("failed to get app data dir")
-                .join("logs");
+                .expect("failed to get app data dir");
+            #[cfg(target_os = "macos")]
+            secure_storage::configure_vault(&app_data, true);
+            let log_dir = app_data.join("logs");
 
             std::fs::create_dir_all(&log_dir).ok();
 

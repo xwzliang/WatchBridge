@@ -1,0 +1,228 @@
+//! Only WatchBridge's own service uses the shared login Keychain item.
+use std::{
+    any::Any,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use keyring::{
+    Credential, Error, Result,
+    credential::{CredentialApi, CredentialBuilderApi},
+    macos::{MacCredential, MacCredentialBuilder},
+};
+use serde::{Deserialize, Serialize};
+use zeroize::{Zeroize, Zeroizing};
+
+use super::KEYRING_SERVICE;
+use crate::install_lock::InstallLease;
+
+const VAULT_SERVICE: &str = "io.github.xwzliang.watchbridge-local.vault";
+const VAULT_ACCOUNT: &str = "v1";
+
+#[derive(Serialize, Deserialize)]
+struct Secret(Vec<u8>);
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+type Contents = BTreeMap<String, Secret>;
+
+struct Builder {
+    directory: PathBuf,
+    migrate: bool,
+    vault: Arc<Credential>,
+}
+
+pub(crate) fn configure(app_data: &Path, migrate: bool) {
+    let vault = MacCredential::new_with_target(None, VAULT_SERVICE, VAULT_ACCOUNT)
+        .expect("fixed WatchBridge Keychain item identifiers are valid");
+    keyring::set_default_credential_builder(Box::new(Builder {
+        directory: app_data.join("credential-vault"),
+        migrate,
+        vault: Arc::new(vault),
+    }));
+}
+
+impl CredentialBuilderApi for Builder {
+    fn build(&self, target: Option<&str>, service: &str, user: &str) -> Result<Box<Credential>> {
+        let legacy = MacCredentialBuilder {}.build(target, service, user)?;
+        if target.is_some() || service != KEYRING_SERVICE {
+            return Ok(legacy);
+        }
+        Ok(Box::new(VaultEntry {
+            directory: self.directory.clone(),
+            migrate: self.migrate,
+            vault: self.vault.clone(),
+            key: user.to_owned(),
+            legacy,
+        }))
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct VaultEntry {
+    directory: PathBuf,
+    migrate: bool,
+    vault: Arc<Credential>,
+    key: String,
+    legacy: Box<Credential>,
+}
+
+impl VaultEntry {
+    fn lock(&self) -> Result<InstallLease> {
+        InstallLease::acquire_service(&self.directory).map_err(|_| {
+            Error::NoStorageAccess(Box::new(std::io::Error::other(
+                "WatchBridge credential storage is busy or unavailable",
+            )))
+        })
+    }
+
+    fn load(&self) -> Result<Contents> {
+        let bytes = match self.vault.get_secret() {
+            Ok(bytes) => Zeroizing::new(bytes),
+            Err(Error::NoEntry) => return Ok(Contents::new()),
+            Err(error) => return Err(error),
+        };
+        serde_json::from_slice(&bytes).map_err(|_| invalid_vault())
+    }
+
+    fn save(&self, contents: &Contents) -> Result<()> {
+        let mut bytes = Zeroizing::new(Vec::new());
+        serde_json::to_writer(&mut *bytes, contents).map_err(|_| invalid_vault())?;
+        self.vault.set_secret(&bytes)
+    }
+}
+
+fn invalid_vault() -> Error {
+    Error::PlatformFailure(Box::new(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "WatchBridge credential item could not be decoded or encoded",
+    )))
+}
+
+impl CredentialApi for VaultEntry {
+    fn set_secret(&self, secret: &[u8]) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut contents = self.load()?;
+        contents.insert(self.key.clone(), Secret(secret.to_vec()));
+        self.save(&contents)
+    }
+
+    fn get_secret(&self) -> Result<Vec<u8>> {
+        let _lock = self.lock()?;
+        let mut contents = self.load()?;
+        if let Some(secret) = contents.remove(&self.key) {
+            return Ok(secret.0.clone());
+        }
+        let secret = Zeroizing::new(self.legacy.get_secret()?);
+        if self.migrate {
+            contents.insert(self.key.clone(), Secret(secret.to_vec()));
+            self.save(&contents)?;
+        }
+        Ok(secret.to_vec())
+    }
+
+    fn delete_credential(&self) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut contents = self.load()?;
+        // Remove the prior copy first to prevent a later fallback from restoring it.
+        let mut deleted = match self.legacy.delete_credential() {
+            Ok(()) => true,
+            Err(Error::NoEntry) => false,
+            Err(error) => return Err(error),
+        };
+        if contents.remove(&self.key).is_some() {
+            // Keep the shared item's ACL even after the last credential is removed.
+            self.save(&contents)?;
+            deleted = true;
+        }
+        if deleted { Ok(()) } else { Err(Error::NoEntry) }
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn debug_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WatchBridge Keychain credential")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use keyring::mock::MockCredential;
+
+    fn directory() -> PathBuf {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("watchbridge-vault-{}-{now}", std::process::id()))
+    }
+
+    fn entry(directory: &Path, vault: Arc<Credential>, key: &str) -> VaultEntry {
+        VaultEntry {
+            directory: directory.into(),
+            migrate: true,
+            vault,
+            key: key.into(),
+            legacy: Box::new(MockCredential::default()),
+        }
+    }
+
+    #[test]
+    fn migration_and_removal_preserve_other_records() {
+        let directory = directory();
+        let vault = Arc::new(MockCredential::default());
+        let password = entry(&directory, vault.clone(), "sign-in");
+        let pairing = entry(&directory, vault.clone(), "watch-trust");
+        password.legacy.set_password("synthetic old password").unwrap();
+        assert_eq!(password.get_password().unwrap(), "synthetic old password");
+        pairing.set_secret(&[0, 255]).unwrap();
+        password.set_password("synthetic new password").unwrap();
+        assert_eq!(password.get_password().unwrap(), "synthetic new password");
+        password.delete_credential().unwrap();
+        assert!(matches!(password.get_secret(), Err(Error::NoEntry)));
+        assert!(matches!(password.legacy.get_secret(), Err(Error::NoEntry)));
+        assert_eq!(pairing.get_secret().unwrap(), [0, 255]);
+        pairing.delete_credential().unwrap();
+        assert_eq!(vault.get_secret().unwrap(), b"{}");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_read_only_check_can_use_a_legacy_record_without_migrating_it() {
+        let directory = directory();
+        let vault = Arc::new(MockCredential::default());
+        let mut pairing = entry(&directory, vault.clone(), "watch-trust");
+        pairing.migrate = false;
+        pairing.legacy.set_secret(&[0, 255]).unwrap();
+        assert_eq!(pairing.get_secret().unwrap(), [0, 255]);
+        assert!(matches!(vault.get_secret(), Err(Error::NoEntry)));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_locked_or_corrupted_vault_is_not_replaced_or_bypassed() {
+        let directory = directory();
+        let vault = Arc::new(MockCredential::default());
+        let password = entry(&directory, vault.clone(), "sign-in");
+        password.legacy.set_password("synthetic old password").unwrap();
+        let lock = password.lock().unwrap();
+        assert!(matches!(password.get_secret(), Err(Error::NoStorageAccess(_))));
+        drop(lock);
+        vault.set_secret(b"invalid vault bytes").unwrap();
+        assert!(matches!(password.get_secret(), Err(Error::PlatformFailure(_))));
+        assert!(matches!(password.set_secret(b"replacement"), Err(Error::PlatformFailure(_))));
+        assert_eq!(vault.get_secret().unwrap(), b"invalid vault bytes");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
