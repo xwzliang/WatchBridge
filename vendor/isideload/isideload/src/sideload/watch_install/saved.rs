@@ -18,6 +18,35 @@ pub enum SavedWatchError {
     DeveloperMode,
 }
 
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+pub enum SavedWatchStage {
+    #[error("Checking the iPhone Watch registry")]
+    Registry,
+    #[error("Opening Watch forwarding on the iPhone")]
+    ForwardRequest,
+    #[error("Opening the forwarded Watch socket")]
+    ForwardSocket,
+    #[error("Authenticating the saved Watch key")]
+    Authenticate,
+    #[error("Checking Watch identity and Developer Mode")]
+    WatchStatus,
+    #[error("Closing Watch forwarding")]
+    CloseForward,
+}
+
+impl SavedWatchStage {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Registry => "companionRegistry",
+            Self::ForwardRequest => "forwardRequest",
+            Self::ForwardSocket => "forwardedSocket",
+            Self::Authenticate => "watchAuthentication",
+            Self::WatchStatus => "watchStatus",
+            Self::CloseForward => "closeForwarding",
+        }
+    }
+}
+
 pub struct SavedWatchStatus {
     pub name: String,
     pub developer_mode: bool,
@@ -52,19 +81,22 @@ where
     Fut: std::future::Future<Output = Result<CompanionProxy, Report>>,
 {
     let registry = {
-        let mut proxy = connect().await?;
-        watch_step(proxy.get_device_registry()).await?
+        let mut proxy = connect().await.context(SavedWatchStage::Registry)?;
+        watch_step(proxy.get_device_registry()).await.context(SavedWatchStage::Registry)?
     };
-    require_bound_watch(&registry, pairing_id, expected_watch)?;
+    require_bound_watch(&registry, pairing_id, expected_watch)
+        .context(SavedWatchStage::Registry)?;
     // The phone can close the registry socket after its reply. Open a fresh
     // CompanionProxy client for forwarding, as foreground Watch setup does.
-    let mut proxy = connect().await?;
+    let mut proxy = connect().await.context(SavedWatchStage::ForwardRequest)?;
     watch_step(proxy.start_forwarding_service_port(
         WATCH_LOCKDOWN_PORT,
         Some(WATCH_LOCKDOWN_SERVICE),
         None,
     ))
     .await
+    .context(SavedWatchStage::ForwardRequest)
+    .map_err(Into::into)
 }
 
 async fn run(
@@ -79,12 +111,17 @@ async fn run(
         pairing.udid.as_deref(),
     )
     .await?;
-    let result = async {
-        let connection = connect_forwarded_watch_port(phone, forwarded_port, "lockdown").await?;
+    let result: Result<SavedWatchStatus, Report> = async {
+        let connection = connect_forwarded_watch_port(phone, forwarded_port, "lockdown")
+            .await
+            .context(SavedWatchStage::ForwardSocket)?;
         let mut lockdown = start_pinned_lockdown_session(connection, pairing)
             .await
-            .context(SavedWatchError::TrustRequired)?;
-        let identity = watch_step(lockdown.get_value(Some("UniqueDeviceID"), None)).await?;
+            .context(SavedWatchError::TrustRequired)
+            .context(SavedWatchStage::Authenticate)?;
+        let identity = watch_step(lockdown.get_value(Some("UniqueDeviceID"), None))
+            .await
+            .context(SavedWatchStage::WatchStatus)?;
         if identity.as_string() != Some(expected_watch) {
             bail!(SavedWatchError::WrongWatch);
         }
@@ -92,7 +129,8 @@ async fn run(
             Some("DeveloperModeStatus"),
             Some("com.apple.security.mac.amfi"),
         ))
-        .await?
+        .await
+        .context(SavedWatchStage::WatchStatus)?
         .as_boolean()
         .ok_or_else(|| report!(SavedWatchError::DeveloperMode))?;
         let name = watch_step(lockdown.get_value(Some("DeviceName"), None))
@@ -125,7 +163,9 @@ async fn run(
         watch_step(proxy.stop_forwarding_service_port(WATCH_LOCKDOWN_PORT)).await
     }
     .await;
-    result.and_then(|status| cleanup.map(|()| status))
+    let status = result?;
+    cleanup.context(SavedWatchStage::CloseForward)?;
+    Ok(status)
 }
 
 pub async fn check_saved_watch(

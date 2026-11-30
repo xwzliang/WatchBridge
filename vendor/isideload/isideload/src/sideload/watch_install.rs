@@ -37,7 +37,7 @@ mod policy;
 mod saved;
 mod uncapped;
 use policy::*;
-pub use saved::{SavedWatchError, SavedWatchStatus, check_saved_watch, install_saved_watch_apps};
+pub use saved::{SavedWatchError, SavedWatchStage, SavedWatchStatus, check_saved_watch, install_saved_watch_apps};
 
 const CENTRAL_DIRECTORY_HEADER: &[u8] = &[0x50, 0x4b, 0x01, 0x02];
 const ZIP_EXTRA: &[u8] = &[

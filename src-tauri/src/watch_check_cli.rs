@@ -10,7 +10,7 @@ use idevice::{
     provider::{IdeviceProvider, UsbmuxdProvider},
     usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdDevice},
 };
-use isideload::sideload::lockdown_tls::start_pinned_lockdown_session;
+use isideload::sideload::{lockdown_tls::start_pinned_lockdown_session, watch_install::SavedWatchStage};
 use security_framework::os::macos::keychain::SecKeychain;
 use serde::Serialize;
 
@@ -58,6 +58,7 @@ struct ResultReport {
     watch_developer_mode: Option<bool>,
     blocker: Option<Blocker>,
     phone_problem: Option<Problem>,
+    watch_stage: Option<&'static str>,
 }
 
 impl ResultReport {
@@ -68,6 +69,7 @@ impl ResultReport {
             watch_developer_mode: None,
             blocker: Some(blocker),
             phone_problem: None,
+            watch_stage: None,
         }
     }
 
@@ -78,6 +80,7 @@ impl ResultReport {
             watch_developer_mode: Some(developer_mode),
             blocker: (!developer_mode).then_some(Blocker::WatchDeveloperModeDisabled),
             phone_problem: None,
+            watch_stage: None,
         }
     }
 
@@ -87,10 +90,19 @@ impl ResultReport {
                 phone_problem: Some(reason),
                 ..Self::blocked(Blocker::PhoneConnectionFailed)
             },
-            SavedWatchConnectionError::Registry(error) => Self::blocked(watch_blocker(error)),
+            SavedWatchConnectionError::Registry(error) => Self {
+                watch_stage: Some(SavedWatchStage::Registry.code()),
+                ..Self::blocked(watch_blocker(error))
+            },
             SavedWatchConnectionError::Keychain(_) => Self::blocked(Blocker::KeychainUnavailable),
             SavedWatchConnectionError::MissingTrust => Self::blocked(Blocker::SavedWatchTrustMissing),
-            error @ SavedWatchConnectionError::Receiver(_) => Self::blocked(watch_blocker(error.into())),
+            SavedWatchConnectionError::Receiver(error) => {
+                let watch_stage = error.iter_reports().find_map(|cause| {
+                    cause.downcast_current_context::<SavedWatchStage>().map(|stage| stage.code())
+                });
+                let blocker = watch_blocker(SavedWatchConnectionError::Receiver(error).into());
+                Self { watch_stage, ..Self::blocked(blocker) }
+            }
         }
     }
 }
@@ -282,6 +294,17 @@ mod tests {
             ));
             assert_eq!(serde_json::to_value(report).unwrap()["blocker"], expected);
         }
+    }
+
+    #[test]
+    fn saved_watch_failure_reports_the_stage_without_native_details() {
+        use rootcause::prelude::*;
+        let error = rootcause::report!("private device payload").context(SavedWatchStage::ForwardSocket);
+        let report = ResultReport::failed(SavedWatchConnectionError::Receiver(error.into()));
+        let json = serde_json::to_value(report).unwrap();
+        assert_eq!(json["watchStage"], "forwardedSocket");
+        assert_eq!(json["blocker"], "watchSessionUnavailable");
+        assert!(!json.to_string().contains("private device payload"));
     }
 
     #[test]

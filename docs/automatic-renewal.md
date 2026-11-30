@@ -73,8 +73,8 @@ If pairing reports `deviceLocked`, unlock the Watch and keep its screen on.
 `watchTrustPending` means the device reported an unanswered prompt.
 `watchPairingTimedOut` means the pairing attempt exceeded its time limit.
 `watchSessionUnavailable` means the Watch connection dropped during pairing.
-`watchPairingFailed` is used for other errors. The command omits device error
-payloads, pairing records and Keychain data.
+`watchPairingFailed` is used for other errors. The command can also report the `watchStage` where a saved session stopped.
+It omits device error payloads, pairing records and Keychain data.
 
 Saved-trust checks use separate CompanionProxy connections for reading the
 registry and starting the forwarded Watch session. Some iPhones close the
