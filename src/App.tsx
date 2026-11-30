@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow, type Theme } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
-import { toast } from "sonner";
+import { Toaster, toast } from "sonner";
 import { localizeError } from "./errorText";
 import { Trans, useTranslation } from "react-i18next";
 import { AppleID } from "./AppleID";
@@ -50,10 +51,23 @@ export default function App() {
   const [noKeyring, setNoKeyring] = useState(false);
   const [certificates, setCertificates] = useState(false);
   const [advanced, setAdvanced] = useState(false);
+  const [appearance, setAppearance] = useState<Theme>(() =>
+    localStorage.getItem("watchbridge.appearance") === "light" ? "light" : "dark",
+  );
   const refreshDevices = useRef<(() => void) | null>(null);
   const inFlight = useRef(false);
   const { platform } = usePlatform();
   const { t } = useTranslation();
+
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = appearance;
+    localStorage.setItem("watchbridge.appearance", appearance);
+    if (isTauri()) {
+      void getCurrentWindow().setTheme(appearance).catch((error) => {
+        console.warn("Could not change the native window theme", error);
+      });
+    }
+  }, [appearance]);
 
   const checkKeyring = useCallback(async () => {
     setNoKeyring(!(await invoke<boolean>("keyring_available").catch(() => false)));
@@ -166,7 +180,15 @@ export default function App() {
           </section>
           <div className="wb-tools"><button disabled={!account || busy !== null} onClick={() => setCertificates(true)}>{t("wb.btn_certs")}</button><button disabled={busy !== null} onClick={() => setAdvanced(!advanced)}>{advanced ? t("wb.btn_settings_hide") : t("wb.btn_settings")}</button></div>
           {advanced && <>
-            <Settings ensureSelectedDevice={() => Boolean(device)} setSelectedDevice={setDevice} platform={platform} shortcutLabel={(mac, windows) => platform === "mac" ? mac : windows} checkKeyring={checkKeyring} />
+            <Settings
+              ensureSelectedDevice={() => Boolean(device)}
+              setSelectedDevice={setDevice}
+              platform={platform}
+              shortcutLabel={(mac, windows) => platform === "mac" ? mac : windows}
+              checkKeyring={checkKeyring}
+              appearance={appearance}
+              setAppearance={setAppearance}
+            />
             {platform === "mac" && <section className="wb-card wb-step">
               <RenewalSetups device={device} account={account} />
             </section>}
@@ -175,6 +197,7 @@ export default function App() {
         </div>
       </div>
       <Modal isOpen={certificates} close={() => setCertificates(false)}><Certificates /></Modal>
+      <Toaster theme={appearance} richColors expand />
     </main>
   );
 }

@@ -187,6 +187,9 @@
     "place_all": "放入所有应用"
   },
   "settings": {
+    "appearance": "外观",
+    "appearance_dark": "深色",
+    "appearance_light": "浅色",
     "anisette_server": "Anisette 服务器：",
     "custom_anisette_placeholder": "自定义 Anisette 服务器",
     "custom_anisette": "自定义",

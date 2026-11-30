@@ -43,5 +43,5 @@
 }
 
 .cert-item-revoke:hover {
-  color: #ffbb9c;
+  color: var(--wb-warning);
 }

@@ -68,7 +68,7 @@
   animation: spin 1s linear infinite;
   display: inline-block;
   border-radius: 50%;
-  border-color: #fff #fff transparent transparent;
+  border-color: var(--accent-primary) var(--accent-primary) transparent transparent;
   border-style: solid;
   border-width: 3px;
   width: 1.5rem;
@@ -82,7 +82,7 @@
 .waiting-icon {
   display: inline-block;
   border-radius: 50%;
-  border: 3px solid rgba(255, 255, 255, 0.3);
+  border: 3px solid var(--glass-border);
   width: 1.5rem;
   height: 1.5rem;
   box-sizing: border-box;
@@ -107,7 +107,7 @@
 }
 
 .operation-skipped {
-  color: rgba(255, 255, 255, 0.5);
+  color: var(--text-muted);
 }
 
 .operation-header {
@@ -121,7 +121,7 @@
 
 .operation-success-message {
   font-weight: 600;
-  color: rgb(241, 212, 115);
+  color: var(--wb-warning);
 }
 
 .operation-more-details {

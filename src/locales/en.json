@@ -521,6 +521,9 @@
     "place_all": "Place In All Apps"
   },
   "settings": {
+    "appearance": "Appearance",
+    "appearance_dark": "Dark",
+    "appearance_light": "Light",
     "anisette_server": "Anisette Server:",
     "custom_anisette_placeholder": "Custom Anisette Server",
     "custom_anisette": "Custom",

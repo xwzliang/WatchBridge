@@ -6,6 +6,7 @@ import { Modal } from "../components/Modal";
 import { Dropdown } from "../components/Dropdown";
 import { toast } from "sonner";
 import { invoke } from "@tauri-apps/api/core";
+import type { Theme } from "@tauri-apps/api/window";
 import { useError } from "../ErrorContext";
 import { Virtuoso } from "react-virtuoso";
 import { useDialog } from "../DialogContext";
@@ -22,6 +23,8 @@ type SettingsProps = {
   platform: string;
   shortcutLabel: (mac: string, windows: string, linux?: string) => string;
   checkKeyring: () => Promise<void>;
+  appearance: Theme;
+  setAppearance: (theme: Theme) => void;
 };
 
 let anisetteServers = [
@@ -41,6 +44,8 @@ export const Settings = ({
   platform,
   shortcutLabel,
   checkKeyring,
+  appearance,
+  setAppearance,
 }: SettingsProps) => {
   const { t } = useTranslation();
   const [anisetteServer, setAnisetteServer] = useStore<string>(
@@ -139,6 +144,16 @@ export const Settings = ({
   return (
     <>
       <div className="settings-container">
+        <label className="settings-label">
+          {t("settings.appearance")}
+          <select
+            value={appearance}
+            onChange={(event) => setAppearance(event.target.value === "light" ? "light" : "dark")}
+          >
+            <option value="dark">{t("settings.appearance_dark")}</option>
+            <option value="light">{t("settings.appearance_light")}</option>
+          </select>
+        </label>
         {platform === "mac" ? (
           <p className="settings-hint">{t("settings.native_anisette", "Signing metadata is generated on this Mac.")}</p>
         ) : <Dropdown
@@ -283,10 +298,10 @@ export const Settings = ({
                 initialTopMostItemIndex={filteredLogs.length - 1}
                 itemContent={(_index, log) => (
                   <div className="log-entry">
-                    <span style={{ color: "gray" }}>[{log.timestamp}]</span>{" "}
+                    <span className="text-muted">[{log.timestamp}]</span>{" "}
                     {getHtmlForLevel(log.level)}{" "}
                     {log.target ? (
-                      <span style={{ color: "#aaa" }}>{log.target}</span>
+                      <span className="text-muted">{log.target}</span>
                     ) : (
                       ""
                     )}{" "}
@@ -341,15 +356,15 @@ export const Settings = ({
 function getHtmlForLevel(level: LogLevel) {
   switch (level) {
     case LogLevel.Trace:
-      return <span style={{ color: "purple" }}>[TRACE]</span>;
+      return <span className="text-muted">[TRACE]</span>;
     case LogLevel.Debug:
-      return <span style={{ color: "blue" }}>[DEBUG]</span>;
+      return <span className="text-muted">[DEBUG]</span>;
     case LogLevel.Info:
-      return <span style={{ color: "green" }}>[INFO]</span>;
+      return <span style={{ color: "var(--success)" }}>[INFO]</span>;
     case LogLevel.Warn:
-      return <span style={{ color: "orange" }}>[WARN]</span>;
+      return <span style={{ color: "var(--wb-warning)" }}>[WARN]</span>;
     case LogLevel.Error:
-      return <span style={{ color: "red" }}>[ERROR]</span>;
+      return <span style={{ color: "var(--danger)" }}>[ERROR]</span>;
     default:
       return <span>[UNKNOWN]</span>;
   }

@@ -20,12 +20,12 @@
 }
 
 .device-card.active:hover {
-  background: rgba(10, 132, 255, 0.2) !important;
+  background: var(--wb-control-hover);
 }
 
 .device-card.active {
   border-color: var(--accent-primary);
-  background: rgba(10, 132, 255, 0.15) !important;
+  background: var(--wb-selected);
 }
 
 .device-meta {

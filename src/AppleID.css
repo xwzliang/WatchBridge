@@ -139,7 +139,7 @@
 }
 
 .add-account:hover {
-  color: #fff;
+  color: var(--wb-ink);
 }
 
 .certs-see {
@@ -246,7 +246,6 @@
 .tfa-code-form input::placeholder { color: var(--text-muted); letter-spacing: normal; }
 .tfa-no-numbers { margin-top: 1.25rem; }
 .tfa-sms:disabled .tfa-phone-option { cursor: wait; opacity: 0.6; }
-.wb-app .tfa-dialog .action-button.primary { background: var(--accent-primary); border-color: var(--accent-primary); color: #fff; }
 
 .tfa-error {
   color: var(--danger);
