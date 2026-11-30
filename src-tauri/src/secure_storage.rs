@@ -11,7 +11,7 @@ use crate::error::AppError;
 #[cfg(target_os = "macos")]
 mod macos_vault;
 #[cfg(target_os = "macos")]
-pub(crate) use macos_vault::{configure as configure_vault, read_grouped_secret};
+pub(crate) use macos_vault::{configure as configure_vault, read_grouped_secret, read_grouped_secret_without_prompt};
 
 /// Credential Manager service name. Deliberately different from the original
 /// iloader's "iloader", so this fork never reads or overwrites its saved data.
@@ -84,7 +84,7 @@ struct GroupedSigningStorage;
 #[cfg(target_os = "macos")]
 impl SideloadingStorage for GroupedSigningStorage {
     fn retrieve(&self, key: &str) -> Result<Option<String>, rootcause::Report> {
-        let bytes = match macos_vault::read_grouped_signing_secret(key) {
+        let bytes = match read_grouped_secret_without_prompt(key) {
             Ok(bytes) => bytes,
             Err(keyring::Error::NoEntry) => return Ok(None),
             Err(error) => return Err(error.into()),

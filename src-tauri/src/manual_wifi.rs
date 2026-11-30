@@ -145,14 +145,40 @@ async fn step<T>(
     }
 }
 
-fn exact_network(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DaemonTransport {
+    Network,
+    #[cfg(target_os = "macos")]
+    Usb,
+}
+
+impl DaemonTransport {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Network => "appleDaemonNetwork",
+            #[cfg(target_os = "macos")]
+            Self::Usb => "appleDaemonUsb",
+        }
+    }
+
+    fn matches(self, connection: &Connection) -> bool {
+        match self {
+            Self::Network => matches!(connection, Connection::Network(_)),
+            #[cfg(target_os = "macos")]
+            Self::Usb => matches!(connection, Connection::Usb),
+        }
+    }
+}
+
+fn exact_phone(
     devices: &[UsbmuxdDevice],
     udid: &str,
     id: Option<u32>,
+    transport: DaemonTransport,
 ) -> Result<u32, IdeviceError> {
     let mut candidates = devices
         .iter()
-        .filter(|d| d.udid == udid && matches!(d.connection_type, Connection::Network(_)));
+        .filter(|d| d.udid == udid && transport.matches(&d.connection_type));
     let candidate = candidates.next().ok_or(IdeviceError::NotFound)?;
     if candidates.next().is_some() || id.is_some_and(|id| id != candidate.device_id) {
         return Err(IdeviceError::NotFound);
@@ -160,28 +186,29 @@ fn exact_network(
     Ok(candidate.device_id)
 }
 
-/// Only daemon Network handles are admitted, including on every later service
-/// socket. This follows the currently validated AFC route without USB fallback.
+/// Every service socket rechecks the enrolled iPhone's exact daemon handle
+/// and the transport chosen at discovery.
 #[derive(Clone)]
-pub(crate) struct NetworkPhone {
+pub(crate) struct DaemonPhone {
     address: UsbmuxdAddr,
     id: u32,
     udid: String,
     pairing: PairingFile,
     pin_device_key: bool,
+    transport: DaemonTransport,
 }
 
-impl std::fmt::Debug for NetworkPhone {
+impl std::fmt::Debug for DaemonPhone {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Saved iPhone network provider")
+        write!(formatter, "Saved iPhone provider ({})", self.transport.label())
     }
 }
 
-impl NetworkPhone {
+impl DaemonPhone {
     async fn authenticated_lockdown(&self) -> Result<LockdownClient, IdeviceError> {
         if self.pin_device_key {
-            // Lockdown has a fixed port. The mux still verifies this exact
-            // network handle before each connection, independent of TLS.
+            // Lockdown has a fixed port. The mux verifies the chosen transport
+            // and device handle before each connection, independent of TLS.
             let connection = self.connect(62078).await?;
             return start_pinned_lockdown_session(connection, &self.pairing)
                 .await
@@ -193,7 +220,7 @@ impl NetworkPhone {
     }
 }
 
-impl IdeviceProvider for NetworkPhone {
+impl IdeviceProvider for DaemonPhone {
     fn connect(
         &self,
         port: u16,
@@ -202,13 +229,17 @@ impl IdeviceProvider for NetworkPhone {
         Box::pin(async move {
             let mut mux = provider.address.connect(0).await?;
             let devices = mux.get_devices().await?;
-            exact_network(&devices, &provider.udid, Some(provider.id))?;
-            mux.connect_to_device(provider.id, port, "iloader-manual-wifi")
+            exact_phone(&devices, &provider.udid, Some(provider.id), provider.transport)?;
+            mux.connect_to_device(provider.id, port, provider.label())
                 .await
         })
     }
     fn label(&self) -> &str {
-        "iloader-manual-wifi"
+        match self.transport {
+            DaemonTransport::Network => "iloader-manual-wifi",
+            #[cfg(target_os = "macos")]
+            DaemonTransport::Usb => "iloader-managed-usb",
+        }
     }
     fn get_pairing_file(
         &self,
@@ -218,7 +249,7 @@ impl IdeviceProvider for NetworkPhone {
     }
 }
 
-impl PhoneIdentity for NetworkPhone {
+impl PhoneIdentity for DaemonPhone {
     fn authenticated_identity(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<String, IdeviceError>> + Send>> {
@@ -236,7 +267,9 @@ impl PhoneIdentity for NetworkPhone {
 }
 
 pub(crate) struct PhoneConnection {
-    pub provider: SavedPhone<NetworkPhone>,
+    pub provider: SavedPhone<DaemonPhone>,
+    #[cfg(target_os = "macos")]
+    pub transport: DaemonTransport,
     // The successful diagnostic retained its parent lockdown session. Keep the
     // same lifetime for service checks and the subsequent low-level installer.
     _lockdown: LockdownClient,
@@ -259,7 +292,7 @@ pub(crate) async fn connect_saved_phone(
     phone_id: &str,
     report: &mut CheckReport,
 ) -> Result<PhoneConnection, Problem> {
-    connect_saved_phone_inner(phone_id, report, false).await
+    connect_saved_phone_inner(phone_id, report, DaemonTransport::Network, false).await
 }
 
 #[cfg(target_os = "macos")]
@@ -267,18 +300,24 @@ pub(crate) async fn connect_saved_phone_pinned(
     phone_id: &str,
     report: &mut CheckReport,
 ) -> Result<PhoneConnection, Problem> {
-    connect_saved_phone_inner(phone_id, report, true).await
+    connect_saved_phone_inner(phone_id, report, DaemonTransport::Network, true).await
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) async fn connect_saved_phone_usb(phone_id: &str) -> Result<PhoneConnection, Problem> {
+    connect_saved_phone_inner(phone_id, &mut CheckReport::default(), DaemonTransport::Usb, true).await
 }
 
 async fn connect_saved_phone_inner(
     phone_id: &str,
     report: &mut CheckReport,
+    transport: DaemonTransport,
     pin_device_key: bool,
 ) -> Result<PhoneConnection, Problem> {
     if phone_id.is_empty() {
         return Err(Problem::WrongDevice);
     }
-    report.transport = Some("appleDaemonNetwork");
+    report.transport = Some(transport.label());
     let address = if pin_device_key {
         // The key must come from this Mac's device daemon.
         UsbmuxdAddr::default()
@@ -290,7 +329,7 @@ async fn connect_saved_phone_inner(
     };
     let mut mux = step(report, Stage::NetworkInventory, address.connect(0)).await?;
     let devices = step(report, Stage::NetworkInventory, mux.get_devices()).await?;
-    let id = exact_network(&devices, phone_id, None).map_err(|error| {
+    let id = exact_phone(&devices, phone_id, None, transport).map_err(|error| {
         let error = problem(error);
         report.problem = Some(error);
         error
@@ -311,14 +350,15 @@ async fn connect_saved_phone_inner(
         return Err(Problem::WrongDevice);
     }
     pairing.udid = Some(phone_id.to_owned());
-    let network = NetworkPhone {
+    let phone = DaemonPhone {
         address,
         id,
         udid: phone_id.to_owned(),
         pairing,
         pin_device_key,
+        transport,
     };
-    let mut lockdown = step(report, Stage::Identity, network.authenticated_lockdown()).await?;
+    let mut lockdown = step(report, Stage::Identity, phone.authenticated_lockdown()).await?;
     let identity = step(
         report,
         Stage::Identity,
@@ -329,9 +369,11 @@ async fn connect_saved_phone_inner(
         report.problem = Some(Problem::WrongDevice);
         return Err(Problem::WrongDevice);
     }
-    let provider = SavedPhone::new(network, phone_id.to_owned()).map_err(|_| Problem::WrongDevice)?;
+    let provider = SavedPhone::new(phone, phone_id.to_owned()).map_err(|_| Problem::WrongDevice)?;
     Ok(PhoneConnection {
         provider,
+        #[cfg(target_os = "macos")]
+        transport,
         _lockdown: lockdown,
     })
 }
@@ -625,13 +667,20 @@ mod tests {
             ..network.clone()
         };
         assert_eq!(
-            exact_network(&[usb.clone(), network.clone()], "selected", Some(8)).unwrap(),
+            exact_phone(&[usb.clone(), network.clone()], "selected", Some(8), DaemonTransport::Network).unwrap(),
             8
         );
-        assert!(exact_network(&[usb], "selected", None).is_err());
-        assert!(exact_network(&[wrong], "selected", Some(8)).is_err());
-        assert!(exact_network(&[network.clone()], "selected", Some(7)).is_err());
-        assert!(exact_network(&[network.clone(), network], "selected", None).is_err());
+        assert!(exact_phone(&[usb.clone()], "selected", None, DaemonTransport::Network).is_err());
+        assert!(exact_phone(&[wrong], "selected", Some(8), DaemonTransport::Network).is_err());
+        assert!(exact_phone(&[network.clone()], "selected", Some(7), DaemonTransport::Network).is_err());
+        assert!(exact_phone(&[network.clone(), network.clone()], "selected", None, DaemonTransport::Network).is_err());
+        #[cfg(target_os = "macos")]
+        {
+            let usb_id = usb.device_id;
+            assert_eq!(exact_phone(&[usb.clone(), network.clone()], "selected", Some(usb_id), DaemonTransport::Usb).unwrap(), usb_id);
+            assert!(exact_phone(&[network], "selected", None, DaemonTransport::Usb).is_err());
+            assert!(exact_phone(&[usb.clone(), usb], "selected", None, DaemonTransport::Usb).is_err());
+        }
     }
 
     #[tokio::test]

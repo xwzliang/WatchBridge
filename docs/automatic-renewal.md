@@ -88,7 +88,15 @@ registry and starting the forwarded Watch session. Some iPhones close the
 registry connection after its reply. Forwarding still requires the selected
 Watch to match the registry and the saved key.
 
-After USB works, check the saved Wi-Fi connection separately.
+After USB works, check the saved Wi-Fi connection separately. The paired
+scheduler prefers the verified USB entry while it is attached. When the exact
+wired iPhone is unavailable, it tries the saved Network entry. A trust or
+identity error stops the attempt. The scheduler checks Watch trust from the
+shared Keychain item without opening a dialog.
+
+Use `--check-paired-renewal` with the same arguments to check the scheduler's
+paired route. A successful check identifies the transport and confirms
+Developer Mode. This command performs no signing or installation.
 
 ## Record the first paired install
 
@@ -110,11 +118,12 @@ results. Later automatic renewals have separate records in the app's details.
 ## Set up an app
 
 1. Connect the phone by USB, select it and accept any Trust prompt on the phone.
-   Choose **Set up Wi-Fi** once. This turns on the phone's Wi-Fi connections
-   setting and creates a pairing used for Wi-Fi installs (to undo it later,
+   For Wi-Fi installation, choose **Set up Wi-Fi** once. This turns on the
+   phone's Wi-Fi connections setting and creates a pairing used for Wi-Fi installs (to undo it later,
    reset Location & Privacy on the phone). If an existing pairing needs repair,
-   use **Repair Wi-Fi pairing** with USB connected. Then disconnect USB, refresh
-   devices and select the phone's Wi-Fi entry.
+   use **Repair Wi-Fi pairing** with USB connected. For a paired Watch app,
+   select the wired iPhone if it will be attached during renewal. To check the
+   Network route on its own, unplug the cable and select the Wi-Fi entry.
 2. Sign in with saved credentials enabled.
 3. Complete the first USB installation to establish the signing identity for
    both devices. Open each app to confirm it works.

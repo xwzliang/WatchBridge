@@ -30,7 +30,7 @@ pub(crate) fn read_grouped_secret(key: &str) -> Result<Vec<u8>> {
     grouped_entry(key)?.get_secret()
 }
 
-pub(super) fn read_grouped_signing_secret(key: &str) -> Result<Vec<u8>> {
+pub(crate) fn read_grouped_secret_without_prompt(key: &str) -> Result<Vec<u8>> {
     let entry = grouped_entry(key)?;
     let vault = entry.get_credential().downcast_ref::<VaultEntry>().ok_or_else(invalid_vault)?;
     // Lock first so prompt suppression cannot affect another vault operation.

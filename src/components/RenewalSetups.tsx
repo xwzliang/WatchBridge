@@ -110,8 +110,11 @@ export function RenewalSetups({ device, account }: { device: DeviceInfo | null; 
     }
     return { startMinute, endMinute };
   };
+  const compatibleDevice = device?.connectionType === "Network"
+    || (platform === "mac" && paired && device?.connectionType === "USB" && !device.networkAddress);
+  const enrollmentHint = t(paired ? "apps.paired_requirements" : "apps.requirements");
   const install = () => act(async () => {
-    if (!device || device.connectionType !== "Network" || !account) throw t("apps.requirements");
+    if (!device || !compatibleDevice || !account) throw enrollmentHint;
     const maintenanceWindow = paired ? readWindow(windowStart, windowEnd) : null;
     const appPath = await chooseIpa(); if (!appPath) return;
     const result = await invoke<ActionResult>("install_auto_renewal", {
@@ -159,7 +162,7 @@ export function RenewalSetups({ device, account }: { device: DeviceInfo | null; 
       </>}
     </fieldset>}
 
-    {(!device || device.connectionType !== "Network" || !account) && <p className="settings-hint">{t("apps.requirements")}</p>}
+    {(!compatibleDevice || !account) && <p className="settings-hint">{enrollmentHint}</p>}
     {host?.available === false && <p className="renewal-notice">{t("apps.unavailable")}</p>}
     <div className="managed-host">
       <span role="status">{t(host?.exitPending ? "renewal.host_exiting" : host?.running ? "apps.running" : !host?.settings.optedIn || host.settings.paused ? "apps.host_paused" : "apps.host_on")}</span>

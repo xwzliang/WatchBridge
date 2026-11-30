@@ -20,7 +20,7 @@ use crate::{
     manual_wifi::Problem,
     watch_setup::{
         Action, SavedWatchConnectionError, WatchSessions, authenticate_saved_watch,
-        connect_saved_watch, prepare_usb_watch,
+        connect_saved_watch, connect_watch_for_renewal, prepare_usb_watch,
     },
 };
 
@@ -59,6 +59,7 @@ struct ResultReport {
     blocker: Option<Blocker>,
     phone_problem: Option<Problem>,
     watch_stage: Option<&'static str>,
+    transport: Option<&'static str>,
 }
 
 impl ResultReport {
@@ -70,6 +71,7 @@ impl ResultReport {
             blocker: Some(blocker),
             phone_problem: None,
             watch_stage: None,
+            transport: None,
         }
     }
 
@@ -81,6 +83,7 @@ impl ResultReport {
             blocker: (!developer_mode).then_some(Blocker::WatchDeveloperModeDisabled),
             phone_problem: None,
             watch_stage: None,
+            transport: None,
         }
     }
 
@@ -133,6 +136,7 @@ fn watch_blocker(error: AppError) -> Blocker {
 enum Operation {
     CheckWifi,
     CheckUsb,
+    CheckRenewal,
     PairUsb,
     RepairUsb,
 }
@@ -166,6 +170,15 @@ async fn verified_usb_phone(identifier: &str) -> Result<(UsbmuxdProvider, Lockdo
 }
 
 async fn run_operation(operation: Operation, identifier: &str) -> ResultReport {
+    if matches!(operation, Operation::CheckRenewal) {
+        return match connect_watch_for_renewal(identifier, None).await {
+            Ok(watch) => ResultReport {
+                transport: Some(watch.phone.transport.label()),
+                ..ResultReport::connected(watch.status.developer_mode)
+            },
+            Err(error) => ResultReport::failed(error),
+        };
+    }
     if let Operation::CheckWifi = operation {
         return match connect_saved_watch(identifier, None).await {
             Ok(watch) => ResultReport::connected(watch.status.developer_mode),
@@ -215,8 +228,14 @@ fn check(operation: Operation, arguments: Vec<OsString>) -> ResultReport {
     let Ok(_lease) = InstallLease::acquire(app_data) else {
         return ResultReport::blocked(Blocker::WatchBridgeBusy);
     };
-    let Ok(_keychain) = SecKeychain::disable_user_interaction() else {
-        return ResultReport::blocked(Blocker::KeychainUnavailable);
+    let _keychain = if matches!(operation, Operation::CheckRenewal) {
+        // Renewal disables prompts within the shared item lock.
+        None
+    } else {
+        let Ok(keychain) = SecKeychain::disable_user_interaction() else {
+            return ResultReport::blocked(Blocker::KeychainUnavailable);
+        };
+        Some(keychain)
     };
     crate::secure_storage::configure_vault(app_data, false);
     tauri::async_runtime::block_on(run_operation(operation, identifier))
@@ -253,6 +272,7 @@ pub fn run(mut arguments: impl Iterator<Item = OsString>) -> Option<bool> {
     let operation = match command {
         "--check-saved-watch" => Operation::CheckWifi,
         "--check-saved-watch-usb" => Operation::CheckUsb,
+        "--check-paired-renewal" => Operation::CheckRenewal,
         "--pair-watch-usb" => Operation::PairUsb,
         "--repair-watch-usb" => Operation::RepairUsb,
         _ => return None,

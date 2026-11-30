@@ -39,6 +39,10 @@ pub(super) fn load_for_usb_pair(phone: &str, watch: &str) -> Result<Option<Pairi
     decode(crate::secure_storage::read_grouped_secret(&key(phone, watch)), watch)
 }
 
+pub(super) fn load_for_renewal(phone: &str, watch: &str) -> Result<Option<PairingFile>, AppError> {
+    decode(crate::secure_storage::read_grouped_secret_without_prompt(&key(phone, watch)), watch)
+}
+
 fn decode(secret: keyring::Result<Vec<u8>>, watch: &str) -> Result<Option<PairingFile>, AppError> {
     let bytes = match secret {
         Ok(bytes) => Zeroizing::new(bytes),

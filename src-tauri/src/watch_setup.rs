@@ -331,6 +331,37 @@ pub(crate) async fn connect_saved_watch(
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) async fn connect_watch_for_renewal(
+    phone_id: &str,
+    expected_watch: Option<&str>,
+) -> Result<SavedWatchConnection, SavedWatchConnectionError> {
+    use crate::manual_wifi::{self, Problem};
+    use SavedWatchConnectionError as Error;
+
+    let phone = match manual_wifi::connect_saved_phone_usb(phone_id).await {
+        Ok(phone) => phone,
+        // Only absence of the exact wired phone permits Network discovery.
+        Err(Problem::NetworkDeviceUnavailable) => {
+            manual_wifi::connect_saved_phone_pinned(phone_id, &mut Default::default())
+                .await
+                .map_err(Error::Phone)?
+        }
+        Err(error) => return Err(Error::Phone(error)),
+    };
+    let watch_id = match expected_watch {
+        Some(id) => id.to_owned(),
+        None => paired_watch_id(&phone.provider).await.map_err(Error::Registry)?,
+    };
+    let pairing = renewal_pairing::load_for_renewal(phone_id, &watch_id)
+        .map_err(Error::Keychain)?
+        .ok_or(Error::MissingTrust)?;
+    let status = isideload::sideload::watch_install::check_saved_watch(&phone.provider, &watch_id, &pairing)
+        .await
+        .map_err(Error::Receiver)?;
+    Ok(SavedWatchConnection { phone, watch_id, pairing, status })
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) async fn grouped_usb_watch(
     provider: &impl IdeviceProvider,
     phone_id: &str,

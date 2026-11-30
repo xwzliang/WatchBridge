@@ -27,7 +27,7 @@ pub async fn install_auto_renewal(
     maintenance_window: Option<crate::renewal::maintenance::MaintenanceWindow>,
 ) -> Result<crate::renewal::product::ResultView, String> {
     crate::renewal::management::require_execution()?;
-    let (phone, account) = selected_identity(&handle, &expected_phone, &expected_account)?;
+    let (phone, account) = selected_identity(&handle, &expected_phone, &expected_account, maintenance_window.is_some())?;
     let name = handle
         .state::<DeviceInfoMutex>()
         .lock()
@@ -138,6 +138,7 @@ pub(crate) fn selected_identity(
     handle: &AppHandle,
     expected_phone: &str,
     expected_account: &str,
+    paired_install: bool,
 ) -> Result<(String, String), String> {
     let phone_state = handle.state::<DeviceInfoMutex>();
     let phone = phone_state
@@ -153,11 +154,13 @@ pub(crate) fn selected_identity(
         .as_ref()
         .map(|signer| signer.get_email().to_owned())
         .ok_or("Sign in to the saved account first")?;
-    if phone.connection_type != "Network"
+    let wired_pair = cfg!(target_os = "macos") && paired_install
+        && phone.connection_type == "USB" && phone.network_address.is_none();
+    if (!wired_pair && phone.connection_type != "Network")
         || phone.udid != expected_phone
         || !account.eq_ignore_ascii_case(expected_account)
     {
-        return Err("Select this setup's phone over Wi-Fi and sign in to its account first".into());
+        return Err("Select this setup's phone and sign in to its account first".into());
     }
     Ok((phone.udid, account))
 }

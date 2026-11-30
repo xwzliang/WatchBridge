@@ -65,7 +65,7 @@ impl super::product::Services for ProductServices {
     }
     #[cfg(target_os = "macos")]
     async fn paired_watch(&mut self, phone: &str) -> Result<String, String> {
-        let watch = crate::watch_setup::connect_saved_watch(phone, None)
+        let watch = crate::watch_setup::connect_watch_for_renewal(phone, None)
             .await
             .map_err(|error| format!("Paired device check failed: {:?}", saved_watch_failure(error)))?;
         require_watch_developer_mode(watch.status.developer_mode)
@@ -250,7 +250,7 @@ impl LiveBackend {
         let route = match watch {
             #[cfg(target_os = "macos")]
             Some(expected_watch) => {
-                let paired = crate::watch_setup::connect_saved_watch(phone, Some(expected_watch))
+                let paired = crate::watch_setup::connect_watch_for_renewal(phone, Some(expected_watch))
                     .await
                     .map_err(saved_watch_failure)?;
                 require_watch_developer_mode(paired.status.developer_mode)?;
