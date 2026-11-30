@@ -32,7 +32,15 @@ pub(super) fn save(phone: &str, watch: &str, pairing: &PairingFile) -> Result<()
 }
 
 pub(super) fn load(phone: &str, watch: &str) -> Result<Option<PairingFile>, AppError> {
-    let bytes = match entry(phone, watch)?.get_secret() {
+    decode(entry(phone, watch)?.get_secret(), watch)
+}
+
+pub(super) fn load_for_usb_pair(phone: &str, watch: &str) -> Result<Option<PairingFile>, AppError> {
+    decode(crate::secure_storage::read_grouped_secret(&key(phone, watch)), watch)
+}
+
+fn decode(secret: keyring::Result<Vec<u8>>, watch: &str) -> Result<Option<PairingFile>, AppError> {
+    let bytes = match secret {
         Ok(bytes) => Zeroizing::new(bytes),
         Err(Error::NoEntry) => return Ok(None),
         Err(_) => return Err(storage_error()),

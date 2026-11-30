@@ -546,11 +546,12 @@ pub(crate) async fn prepare_usb_watch(
     }
     let local = sessions.0.lock().unwrap().get(&cache_key).cloned();
     #[cfg(target_os = "macos")]
-    let saved = match renewal_pairing::load(&cache_key.0, &watch_id) {
-        Ok(saved) => saved,
-        Err(error) if save_trust => return Err(error),
+    let saved = if save_trust {
+        // Explicit USB pairing can recover even when macOS denies an old item's ACL.
+        renewal_pairing::load_for_usb_pair(&cache_key.0, &watch_id)?
+    } else {
         // Manual preparation can continue even when the Keychain is locked.
-        Err(_) => None,
+        renewal_pairing::load(&cache_key.0, &watch_id).unwrap_or(None)
     };
     #[cfg(not(target_os = "macos"))]
     let saved: Option<PairingFile> = None;

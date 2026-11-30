@@ -11,7 +11,7 @@ use crate::error::AppError;
 #[cfg(target_os = "macos")]
 mod macos_vault;
 #[cfg(target_os = "macos")]
-pub(crate) use macos_vault::configure as configure_vault;
+pub(crate) use macos_vault::{configure as configure_vault, read_grouped_secret};
 
 /// Credential Manager service name. Deliberately different from the original
 /// iloader's "iloader", so this fork never reads or overwrites its saved data.

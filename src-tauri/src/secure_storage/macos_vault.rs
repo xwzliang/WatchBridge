@@ -8,7 +8,7 @@ use std::{
 };
 
 use keyring::{
-    Credential, Error, Result,
+    Credential, Entry, Error, Result,
     credential::{CredentialApi, CredentialBuilderApi},
     macos::{MacCredential, MacCredentialBuilder},
 };
@@ -19,6 +19,11 @@ use super::KEYRING_SERVICE;
 
 const VAULT_SERVICE: &str = "io.github.xwzliang.watchbridge-local.vault";
 const VAULT_ACCOUNT: &str = "v1";
+const VAULT_ONLY_TARGET: &str = "watchbridge-vault-only";
+
+pub(crate) fn read_grouped_secret(key: &str) -> Result<Vec<u8>> {
+    Entry::new_with_target(VAULT_ONLY_TARGET, KEYRING_SERVICE, key)?.get_secret()
+}
 
 #[derive(Serialize, Deserialize)]
 struct Secret(Vec<u8>);
@@ -49,10 +54,13 @@ pub(crate) fn configure(app_data: &Path, migrate: bool) {
 
 impl CredentialBuilderApi for Builder {
     fn build(&self, target: Option<&str>, service: &str, user: &str) -> Result<Box<Credential>> {
-        let legacy = MacCredentialBuilder {}.build(target, service, user)?;
-        if target.is_some() || service != KEYRING_SERVICE {
-            return Ok(legacy);
+        if service != KEYRING_SERVICE || !matches!(target, None | Some(VAULT_ONLY_TARGET)) {
+            return MacCredentialBuilder {}.build(target, service, user);
         }
+        let legacy = match target {
+            Some(VAULT_ONLY_TARGET) => None,
+            _ => Some(MacCredentialBuilder {}.build(None, service, user)?),
+        };
         Ok(Box::new(VaultEntry {
             directory: self.directory.clone(),
             migrate: self.migrate,
@@ -72,7 +80,7 @@ struct VaultEntry {
     migrate: bool,
     vault: Arc<Credential>,
     key: String,
-    legacy: Box<Credential>,
+    legacy: Option<Box<Credential>>,
 }
 
 impl VaultEntry {
@@ -138,7 +146,8 @@ impl CredentialApi for VaultEntry {
         if let Some(secret) = contents.remove(&self.key) {
             return Ok(secret.0.clone());
         }
-        let secret = Zeroizing::new(self.legacy.get_secret()?);
+        let legacy = self.legacy.as_ref().ok_or(Error::NoEntry)?;
+        let secret = Zeroizing::new(legacy.get_secret()?);
         if self.migrate {
             contents.insert(self.key.clone(), Secret(secret.to_vec()));
             self.save(&contents)?;
@@ -150,11 +159,14 @@ impl CredentialApi for VaultEntry {
         let _lock = self.lock()?;
         let mut contents = self.load()?;
         // Remove the prior copy first to prevent a later fallback from restoring it.
-        let mut deleted = match self.legacy.delete_credential() {
-            Ok(()) => true,
-            Err(Error::NoEntry) => false,
-            Err(error) => return Err(error),
-        };
+        let mut deleted = false;
+        if let Some(legacy) = &self.legacy {
+            match legacy.delete_credential() {
+                Ok(()) => deleted = true,
+                Err(Error::NoEntry) => (),
+                Err(error) => return Err(error),
+            }
+        }
         if contents.remove(&self.key).is_some() {
             // Keep the shared item's ACL even after the last credential is removed.
             self.save(&contents)?;
@@ -191,7 +203,7 @@ mod tests {
             migrate: true,
             vault,
             key: key.into(),
-            legacy: Box::new(MockCredential::default()),
+            legacy: Some(Box::new(MockCredential::default())),
         }
     }
 
@@ -201,17 +213,43 @@ mod tests {
         let vault = Arc::new(MockCredential::default());
         let password = entry(&directory, vault.clone(), "sign-in");
         let pairing = entry(&directory, vault.clone(), "watch-trust");
-        password.legacy.set_password("synthetic old password").unwrap();
+        password.legacy.as_ref().unwrap()
+            .set_password("synthetic old password")
+            .unwrap();
         assert_eq!(password.get_password().unwrap(), "synthetic old password");
         pairing.set_secret(&[0, 255]).unwrap();
         password.set_password("synthetic new password").unwrap();
         assert_eq!(password.get_password().unwrap(), "synthetic new password");
         password.delete_credential().unwrap();
         assert!(matches!(password.get_secret(), Err(Error::NoEntry)));
-        assert!(matches!(password.legacy.get_secret(), Err(Error::NoEntry)));
+        assert!(matches!(
+            password.legacy.as_ref().unwrap().get_secret(),
+            Err(Error::NoEntry)
+        ));
         assert_eq!(pairing.get_secret().unwrap(), [0, 255]);
         pairing.delete_credential().unwrap();
         assert_eq!(vault.get_secret().unwrap(), b"{}");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn explicit_pairing_can_create_trust_without_reading_legacy() {
+        let directory = directory();
+        let vault = Arc::new(MockCredential::default());
+        let builder = Builder {
+            directory: directory.clone(),
+            migrate: true,
+            vault,
+        };
+        let grouped = builder
+            .build(Some(VAULT_ONLY_TARGET), KEYRING_SERVICE, "watch-trust")
+            .unwrap();
+        let credential = grouped.as_any().downcast_ref::<VaultEntry>().unwrap();
+        assert!(credential.legacy.is_none());
+        assert!(matches!(grouped.get_secret(), Err(Error::NoEntry)));
+        grouped.set_secret(b"new paired trust").unwrap();
+        let ordinary = builder.build(None, KEYRING_SERVICE, "watch-trust").unwrap();
+        assert_eq!(ordinary.get_secret().unwrap(), b"new paired trust");
         std::fs::remove_dir_all(directory).unwrap();
     }
 
@@ -221,7 +259,7 @@ mod tests {
         let vault = Arc::new(MockCredential::default());
         let mut pairing = entry(&directory, vault.clone(), "watch-trust");
         pairing.migrate = false;
-        pairing.legacy.set_secret(&[0, 255]).unwrap();
+        pairing.legacy.as_ref().unwrap().set_secret(&[0, 255]).unwrap();
         assert_eq!(pairing.get_secret().unwrap(), [0, 255]);
         assert!(matches!(vault.get_secret(), Err(Error::NoEntry)));
         std::fs::remove_dir_all(directory).unwrap();
@@ -255,7 +293,9 @@ mod tests {
         let directory = directory();
         let vault = Arc::new(MockCredential::default());
         let password = entry(&directory, vault.clone(), "sign-in");
-        password.legacy.set_password("synthetic old password").unwrap();
+        password.legacy.as_ref().unwrap()
+            .set_password("synthetic old password")
+            .unwrap();
         vault.set_secret(b"invalid vault bytes").unwrap();
         assert!(matches!(password.get_secret(), Err(Error::PlatformFailure(_))));
         assert!(matches!(password.set_secret(b"replacement"), Err(Error::PlatformFailure(_))));

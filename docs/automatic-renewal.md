@@ -51,11 +51,15 @@ app_data="$HOME/Library/Application Support/io.github.xwzliang.watchbridge-local
 "$watchbridge" --check-saved-watch-usb "$iphone_udid" "$app_data"
 ```
 
-If the check returns `savedWatchTrustMissing`, request trust from the same
-executable. Tap **Trust** on the Watch if prompted. This explicit action
-verifies the exact selected iPhone and Watch and saves the record in the
-Mac Keychain. Reuse this local WatchBridge build for the paired install to keep
-the same Keychain access identity.
+If saved trust is missing or macOS repeatedly asks to approve the old Watch
+trust item, request trust over USB. Use **Pair Watch** with **Keep this Watch’s
+trust in the Mac Keychain when pairing** selected, or run the command below.
+This action reads any trust already in WatchBridge's shared Keychain item. If
+that item has no record for this pair, it can pair again without reading the
+old individual item. Tap **Trust** on the Watch if prompted. The app verifies
+the selected Watch and its key before saving the new record. The command keeps
+Keychain access noninteractive, so use the window if the shared item itself
+needs approval.
 
 ```sh
 "$watchbridge" --pair-watch-usb "$iphone_udid" "$app_data"
