@@ -100,6 +100,7 @@
     "title": "iDevice",
     "failed_select_prefix": "选择设备失败：",
     "loading_devices": "正在加载设备...",
+    "direct_wifi_discovery": "通过 Wi-Fi 直接查找设备",
     "no_devices_found": "未找到设备",
     "found_device": "找到 1 台设备",
     "found_devices": "找到设备",

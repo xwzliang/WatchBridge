@@ -435,6 +435,7 @@
   "device": {
     "title": "iDevice",
     "loading_devices": "Loading devices...",
+    "direct_wifi_discovery": "Discover devices directly over Wi-Fi",
     "no_devices_found": "No devices found",
     "found_device": "Found device",
     "found_devices": "Found devices",

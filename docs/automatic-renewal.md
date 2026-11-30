@@ -117,6 +117,14 @@ results. Later automatic renewals have separate records in the app's details.
 
 ## Set up an app
 
+On macOS, the device list uses Apple's device service by default. This is enough
+for a wired installation. Enable **Discover devices directly over Wi-Fi** when
+you need a direct Wi-Fi entry. macOS may request Local Network access when you
+use direct discovery or set up Wi-Fi. macOS remembers the decision for the app's
+signing identity. For local builds, install updates at the same path with the
+same Apple-issued identity. Close older staged copies before launching the
+installed build. [Apple Local Network privacy](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)
+
 1. Connect the phone by USB, select it and accept any Trust prompt on the phone.
    For Wi-Fi installation, choose **Set up Wi-Fi** once. This turns on the
    phone's Wi-Fi connections setting and creates a pairing used for Wi-Fi installs (to undo it later,

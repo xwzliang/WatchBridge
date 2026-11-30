@@ -7,6 +7,7 @@ import { Modal } from "./components/Modal";
 import { useError } from "./ErrorContext";
 import { AppError } from "./errors";
 import { WifiPairingRepair } from "./components/WifiPairingRepair";
+import { usePlatform } from "./PlatformContext";
 
 export type DeviceInfo = {
   name: string;
@@ -27,6 +28,9 @@ export const Device = ({
   registerRefresh?: (fn?: () => void) => void;
 }) => {
   const { t } = useTranslation();
+  const { platform } = usePlatform();
+  const [directWifi, setDirectWifi] = useState(() => localStorage.getItem("watchbridge.directWifiDiscovery") === "on");
+  const [loadingDevices, setLoadingDevices] = useState(false);
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [settingUpWifi, setSettingUpWifi] = useState(false);
   const [waitingToPair, setWaitingToPair] = useState<DeviceInfo | null>(null);
@@ -105,12 +109,13 @@ export const Device = ({
   const loadDevices = useCallback(async () => {
     if (listingDevices.current || repairActive.current) return;
     const generation = deviceRefreshGeneration.current;
+    listingDevices.current = true;
+    setLoadingDevices(true);
     const promise = new Promise<number>(async (resolve, reject) => {
-      listingDevices.current = true;
       try {
         const results = await invoke<
           Array<{ Ok: DeviceInfo } | { Err: AppError }>
-        >("list_devices");
+        >("list_devices", { discoverDirectWifi: directWifi || undefined });
 
         const devices: DeviceInfo[] = [];
         for (const result of results) {
@@ -160,13 +165,14 @@ export const Device = ({
             );
           }
         }
-        listingDevices.current = false;
         resolve(devices.length);
       } catch (e) {
         setDevices([]);
         if (!repairActive.current && generation === deviceRefreshGeneration.current) selectDevice(null);
-        listingDevices.current = false;
         reject(e);
+      } finally {
+        listingDevices.current = false;
+        setLoadingDevices(false);
       }
     });
 
@@ -180,7 +186,7 @@ export const Device = ({
       },
       error: (e) => err(t("device.unable_load_devices_prefix"), e),
     });
-  }, [selectedDevice, selectDevice, t, repairBusy]);
+  }, [directWifi, selectedDevice, selectDevice, t, repairBusy]);
   useEffect(() => {
     loadDevices();
   }, [loadDevices]);
@@ -281,7 +287,15 @@ export const Device = ({
             suppressAutoSelection.current = true;
             setSelectedDevice(null);
           }} />
-        <button disabled={waitingToPair !== null || repairBusy} onClick={loadDevices}>
+        {platform === "mac" && <label>
+          <input type="checkbox" checked={directWifi} disabled={loadingDevices || waitingToPair !== null || repairBusy}
+            onChange={(event) => {
+              const enabled = event.currentTarget.checked;
+              localStorage.setItem("watchbridge.directWifiDiscovery", enabled ? "on" : "off");
+              setDirectWifi(enabled);
+            }} /> {t("device.direct_wifi_discovery")}
+        </label>}
+        <button disabled={waitingToPair !== null || repairBusy || loadingDevices} onClick={loadDevices}>
           {t("common.refresh")}
         </button>
       </div>

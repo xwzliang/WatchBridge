@@ -284,33 +284,11 @@ async fn enable_wifi_connections(
 pub async fn list_devices(
     app: AppHandle,
     device_state: State<'_, DeviceInfoMutex>,
+    discover_direct_wifi: Option<bool>,
 ) -> Result<Vec<Result<DeviceInfo, AppError>>, AppError> {
+    let direct_wifi_discovery = discover_direct_wifi.unwrap_or(!cfg!(target_os = "macos"));
     let mut usbmuxd = get_usbmuxd().await?;
 
-    let selected_udid = {
-        let guard = device_state.lock().unwrap();
-        guard.as_ref().map(|selected| selected.info.udid.clone())
-    };
-
-    let mut known_udids: HashSet<String> = known_remote_pairing_udids(&app)?.into_iter().collect();
-
-    if let Some(udid) = selected_udid.as_ref() {
-        known_udids.insert(udid.clone());
-    }
-
-    let mut known_pairings = Vec::new();
-
-    for udid in known_udids {
-        match usbmuxd.get_pair_record(&udid).await {
-            Ok(mut pairing_file) => {
-                pairing_file.udid = Some(udid.clone());
-                known_pairings.push((udid, pairing_file));
-            }
-            Err(e) => {
-                warn!("Unable to load lockdown pairing record for a known Wi-Fi device: {e}");
-            }
-        }
-    }
     let devs = usbmuxd.get_devices().await.map_err(|e| {
         AppError::Usbmuxd("Failed to list devices from usbmuxd".into(), e.to_string())
     })?;
@@ -390,6 +368,35 @@ pub async fn list_devices(
         .collect();
 
     let mut device_infos = futures::future::join_all(device_info_futures).await;
+
+    if !direct_wifi_discovery {
+        return Ok(device_infos);
+    }
+
+    let selected_udid = {
+        let guard = device_state.lock().unwrap();
+        guard.as_ref().map(|selected| selected.info.udid.clone())
+    };
+
+    let mut known_udids: HashSet<String> = known_remote_pairing_udids(&app)?.into_iter().collect();
+
+    if let Some(udid) = selected_udid.as_ref() {
+        known_udids.insert(udid.clone());
+    }
+
+    let mut known_pairings = Vec::new();
+
+    for udid in known_udids {
+        match usbmuxd.get_pair_record(&udid).await {
+            Ok(mut pairing_file) => {
+                pairing_file.udid = Some(udid.clone());
+                known_pairings.push((udid, pairing_file));
+            }
+            Err(e) => {
+                warn!("Unable to load lockdown pairing record for a known Wi-Fi device: {e}");
+            }
+        }
+    }
 
     if !known_pairings.is_empty() {
         match discover_wifi_addresses().await {
