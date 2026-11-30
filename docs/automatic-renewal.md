@@ -94,9 +94,13 @@ wired iPhone is unavailable, it tries the saved Network entry. A trust or
 identity error stops the attempt. The scheduler checks Watch trust from the
 shared Keychain item without opening a dialog.
 
-Use `--check-paired-renewal` with the same arguments to check the scheduler's
-paired route. A successful check identifies the transport and confirms
-Developer Mode. This command performs no signing or installation.
+Use `--check-paired-renewal <phone-id> <app-data-dir>` to check the scheduler's
+paired route. Append the Watch identifier from the saved enrollment to check
+the exact pair used for an existing installation. A saved identity skips the
+initial Watch selection lookup. Before forwarding, the connection still checks
+the companion registry, then authenticates the Watch with its saved trust. A
+successful check identifies the transport and confirms Developer Mode. This
+command performs no signing or installation.
 
 ## Record the first paired install
 

@@ -1,6 +1,6 @@
 //! A terminal entry point for the same saved-trust check the desktop app uses.
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     path::Path,
     time::Duration,
 };
@@ -169,9 +169,13 @@ async fn verified_usb_phone(identifier: &str) -> Result<(UsbmuxdProvider, Lockdo
     Ok((provider, lockdown))
 }
 
-async fn run_operation(operation: Operation, identifier: &str) -> ResultReport {
+async fn run_operation(
+    operation: Operation,
+    identifier: &str,
+    expected_watch: Option<&str>,
+) -> ResultReport {
     if matches!(operation, Operation::CheckRenewal) {
-        return match connect_watch_for_renewal(identifier, None).await {
+        return match connect_watch_for_renewal(identifier, expected_watch).await {
             Ok(watch) => ResultReport {
                 transport: Some(watch.phone.transport.label()),
                 ..ResultReport::connected(watch.status.developer_mode)
@@ -211,17 +215,29 @@ async fn run_operation(operation: Operation, identifier: &str) -> ResultReport {
     }
 }
 
-fn check(operation: Operation, arguments: Vec<OsString>) -> ResultReport {
-    let [identifier, app_data] = arguments.as_slice() else {
-        return ResultReport::blocked(Blocker::InvalidArguments);
-    };
-    let Some(identifier) = identifier.to_str().filter(|id| {
+fn device_identifier(value: &OsStr) -> Option<&str> {
+    value.to_str().filter(|id| {
         (20..=64).contains(&id.len())
             && id.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
-    }) else {
+    })
+}
+
+fn check_arguments(operation: Operation, arguments: &[OsString]) -> Option<(&str, &Path, Option<&str>)> {
+    match arguments {
+        [phone, app_data] => Some((device_identifier(phone)?, Path::new(app_data), None)),
+        [phone, app_data, watch] if matches!(operation, Operation::CheckRenewal) => Some((
+            device_identifier(phone)?,
+            Path::new(app_data),
+            Some(device_identifier(watch)?),
+        )),
+        _ => None,
+    }
+}
+
+fn check(operation: Operation, arguments: Vec<OsString>) -> ResultReport {
+    let Some((identifier, app_data, expected_watch)) = check_arguments(operation, &arguments) else {
         return ResultReport::blocked(Blocker::InvalidArguments);
     };
-    let app_data = Path::new(app_data);
     if !app_data.is_dir() {
         return ResultReport::blocked(Blocker::AppDataUnavailable);
     }
@@ -238,7 +254,7 @@ fn check(operation: Operation, arguments: Vec<OsString>) -> ResultReport {
         Some(keychain)
     };
     crate::secure_storage::configure_vault(app_data, false);
-    tauri::async_runtime::block_on(run_operation(operation, identifier))
+    tauri::async_runtime::block_on(run_operation(operation, identifier, expected_watch))
 }
 
 fn saved_signing_key_available(app_data: &Path) -> bool {
@@ -285,6 +301,22 @@ pub fn run(mut arguments: impl Iterator<Item = OsString>) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_read_only_renewal_check_accepts_an_explicit_watch_identity() {
+        let phone = "00008101-0000111122223333";
+        let watch = "00008201-0000444455556666";
+        let mut args = [phone, "/tmp/app data", watch].map(OsString::from);
+        let (selected_phone, directory, selected_watch) =
+            check_arguments(Operation::CheckRenewal, &args).unwrap();
+        assert_eq!((selected_phone, directory, selected_watch), (phone, Path::new("/tmp/app data"), Some(watch)));
+        assert_eq!(check_arguments(Operation::CheckRenewal, &args[..2]).unwrap().2, None);
+        for operation in [Operation::CheckUsb, Operation::CheckWifi, Operation::PairUsb, Operation::RepairUsb] {
+            assert!(check_arguments(operation, &args).is_none());
+        }
+        args[2] = OsString::from("unverified Watch name");
+        assert!(check_arguments(Operation::CheckRenewal, &args).is_none());
+    }
 
     #[test]
     fn reports_phone_and_watch_obstacles_without_native_error_details() {
