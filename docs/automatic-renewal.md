@@ -151,6 +151,12 @@ review details or remove its setup. Removing a setup does not uninstall the app
 or delete your original IPA. Global pause stops new renewals for all saved apps;
 work already in progress may finish.
 
+If **Replace IPA** stops because the phone or Watch is unavailable before
+signing starts, reconnect the devices and choose **Resume**. WatchBridge
+rechecks the saved identity and retries the same retained replacement. Automatic
+renewal waits for this explicit action. Installations that reached signing or
+an upload still require review in the app details.
+
 ## When it runs
 
 Keep iLoader running and the PC awake. Enabled apps are normally checked daily

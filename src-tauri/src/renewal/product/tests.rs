@@ -375,6 +375,42 @@ async fn completed_pending_install_survives_host_scan_and_resume_without_install
     assert!(!f.job(&id).launch_confirmed);
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn explicit_resume_retries_the_same_paired_replacement_after_offline_discovery() {
+    let f = Fixture::new();
+    let (mut rt, time) = runtime(&f);
+    rt.engine.paired = true;
+    let window = serde_json::from_value(serde_json::json!({"startMinute": 600, "endMinute": 720})).unwrap();
+    let id = execute(&f.0, &mut rt, &time, Action::Install {
+        source: f.archive("app.paired", 1, true),
+        phone: "same-phone".into(),
+        name: "Phone".into(),
+        account: "same@example.invalid".into(),
+        maintenance_window: Some(window),
+    }).await.unwrap().id;
+    let original = f.job(&id);
+    let source = f.archive("app.paired", 2, true);
+    let expected = archive::inspect(&source).unwrap();
+    let calls = rt.engine.calls.lock().unwrap().len();
+    rt.engine.failure = Some(Failure::Offline);
+    assert!(execute(&f.0, &mut rt, &time, Action::Replace { id: id.clone(), source }).await.is_err());
+    let interrupted = f.job(&id);
+    assert_eq!(interrupted.archive, original.archive);
+    assert_eq!(interrupted.product.pending.as_ref().unwrap().candidate.archive, expected);
+    assert_eq!(rt.engine.calls.lock().unwrap().len(), calls);
+    assert!(Catalog::acquire(&f.0).unwrap().background_jobs(20 * DAY).unwrap().is_empty());
+
+    rt.engine.failure = None;
+    assert!(execute(&f.0, &mut rt, &time, Action::Resume { id: id.clone() }).await.unwrap().enabled);
+    let replaced = f.job(&id);
+    assert_eq!(replaced.archive, expected);
+    assert_eq!(replaced.watch_id, original.watch_id);
+    assert_eq!(replaced.product.maintenance_window, original.product.maintenance_window);
+    assert!(replaced.product.pending.is_none() && authorized(&replaced));
+    assert_eq!(&rt.engine.calls.lock().unwrap()[calls..], &["auth:app.paired", "install:app.paired", "watch:app.paired"]);
+}
+
 #[tokio::test]
 async fn failed_replacement_keeps_old_archive_history_and_blocks_automatic_replay() {
     let f = Fixture::new();
@@ -422,6 +458,11 @@ async fn failed_replacement_keeps_old_archive_history_and_blocks_automatic_repla
     );
     assert_eq!(f.bytes(&a.id), bytes);
     assert!(old.archive.verify(&f.0.join("renewal")).is_ok());
+    let calls = rt.engine.calls.lock().unwrap().len();
+    rt.engine.failure = None;
+    assert!(execute(&f.0, &mut rt, &time, Action::Resume { id: a.id.clone() }).await.is_err());
+    assert_eq!(rt.engine.calls.lock().unwrap().len(), calls);
+    assert_eq!(f.bytes(&a.id), bytes);
 }
 
 #[tokio::test]

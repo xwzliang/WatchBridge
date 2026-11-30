@@ -123,8 +123,18 @@ pub(crate) async fn execute<S: Services, C: Clock>(
         }
         Action::Resume { id } => {
             let job = catalog.job(&id)?;
-            if job.product.pending.is_some() {
+            if let Some(pending) = &job.product.pending {
                 let mut journal = catalog.into_journal(&id)?;
+                let candidate = &pending.candidate;
+                if candidate.archive != job.archive && !pending.recovery && retryable_discovery(candidate) {
+                    verify_pending_target(&job, candidate, journal.directory())?;
+                    if journal::account_hold(journal.directory(), &candidate.account)?.is_some() {
+                        return Err("Account recovery is required before retrying this installation".into());
+                    }
+                    journal.candidate_mode(true);
+                    super::run(services.engine(), &mut journal, clock, Trigger::Manual).await?;
+                    journal.candidate_mode(false);
+                }
                 return finish(&id, &mut journal, services, clock, true);
             }
             catalog.validate_enable(&id, clock.now())?;
@@ -304,6 +314,40 @@ fn validated(candidate: &Enrollment, now: i64) -> Result<(), String> {
     }
     Ok(())
 }
+fn retryable_discovery(candidate: &Enrollment) -> bool {
+    candidate.phase == Phase::Idle
+        && matches!(candidate.last_failure, Some(Failure::Offline | Failure::DeviceLocked))
+        && candidate.attempt.as_ref().is_some_and(|attempt| {
+            attempt.manual && attempt.stage == AttemptStage::Discovering && attempt.session.is_none()
+                && candidate.failure_evidence.as_ref().is_some_and(|evidence| {
+                    Some(&evidence.failure) == candidate.last_failure.as_ref()
+                        && evidence.attempt.as_ref() == Some(attempt)
+                })
+                && candidate.product.authorization.as_ref().is_some_and(|consent| {
+                    consent.archive_sha256 == candidate.archive.sha256
+                        && consent.consent_at <= attempt.started_at
+                        && consent.validated_attempt.is_none()
+                })
+        })
+}
+
+fn verify_pending_target(original: &Enrollment, candidate: &Enrollment, directory: &Path) -> Result<(), String> {
+    management::require_supported_job(candidate)
+        .map_err(|_| "Enrollment is missing required device or schedule evidence")?;
+    if candidate.phone_id != original.phone_id
+        || candidate.watch_id != original.watch_id
+        || candidate.product.maintenance_window != original.product.maintenance_window
+        || candidate.account != original.account
+        || candidate.team_id != original.team_id
+        || management::main_bundle(&candidate.archive)? != management::main_bundle(&original.archive)?
+    {
+        return Err("Pending installation no longer matches this app".into());
+    }
+    candidate.archive.verify(directory)
+        .map_err(|_| "Pending IPA is missing or changed")?;
+    Ok(())
+}
+
 fn finish<S: Services, C: Clock>(
     id: &str,
     journal: &mut FileJournal,
@@ -319,22 +363,7 @@ fn finish<S: Services, C: Clock>(
         .ok_or("No installation awaits completion")?;
     let mut candidate = (*pending.candidate).clone();
     validated(&candidate, clock.now())?;
-    management::require_supported_job(&candidate)
-        .map_err(|_| "Enrollment is missing required device or schedule evidence")?;
-    if candidate.phone_id != original.phone_id
-        || candidate.watch_id != original.watch_id
-        || candidate.product.maintenance_window != original.product.maintenance_window
-        || candidate.account != original.account
-        || candidate.team_id != original.team_id
-        || management::main_bundle(&candidate.archive)?
-            != management::main_bundle(&original.archive)?
-    {
-        return Err("Pending installation no longer matches this app".into());
-    }
-    candidate
-        .archive
-        .verify(journal.directory())
-        .map_err(|_| "Validated IPA is missing or changed")?;
+    verify_pending_target(&original, &candidate, journal.directory())?;
     if journal::account_hold(journal.directory(), &candidate.account)?.is_some() {
         if !pending.recovery
             || candidate.archive != original.archive
