@@ -134,6 +134,7 @@ enum Operation {
     CheckWifi,
     CheckUsb,
     PairUsb,
+    RepairUsb,
 }
 
 fn exact_usb_phone<'a>(devices: &'a [UsbmuxdDevice], identifier: &str) -> Option<&'a UsbmuxdDevice> {
@@ -176,8 +177,13 @@ async fn run_operation(operation: Operation, identifier: &str) -> ResultReport {
         Ok(Err(blocker)) => return ResultReport::blocked(blocker),
         Err(_) => return ResultReport::blocked(Blocker::UsbPhoneUnavailable),
     };
-    if let Operation::PairUsb = operation {
-        return match prepare_usb_watch(&provider, identifier, &WatchSessions::default(), Action::Pair, true).await {
+    if matches!(operation, Operation::PairUsb | Operation::RepairUsb) {
+        let action = if matches!(operation, Operation::RepairUsb) {
+            Action::RepairSavedTrust
+        } else {
+            Action::Pair
+        };
+        return match prepare_usb_watch(&provider, identifier, &WatchSessions::default(), action, true).await {
             Ok(watch) if watch.trust_saved => match watch.developer_mode {
                 Some(mode) => ResultReport::connected(mode),
                 None => ResultReport::blocked(Blocker::WatchSessionUnavailable),
@@ -248,6 +254,7 @@ pub fn run(mut arguments: impl Iterator<Item = OsString>) -> Option<bool> {
         "--check-saved-watch" => Operation::CheckWifi,
         "--check-saved-watch-usb" => Operation::CheckUsb,
         "--pair-watch-usb" => Operation::PairUsb,
+        "--repair-watch-usb" => Operation::RepairUsb,
         _ => return None,
     };
     let report = check(operation, arguments.collect());
@@ -341,7 +348,9 @@ mod tests {
 
     #[test]
     fn rejects_bad_identifiers_before_opening_a_connection() {
-        let report = check(Operation::PairUsb, vec!["invalid-device".into(), "/tmp".into()]);
-        assert!(matches!(report.blocker, Some(Blocker::InvalidArguments)));
+        for operation in [Operation::PairUsb, Operation::RepairUsb] {
+            let report = check(operation, vec!["invalid-device".into(), "/tmp".into()]);
+            assert!(matches!(report.blocker, Some(Blocker::InvalidArguments)));
+        }
     }
 }

@@ -77,7 +77,7 @@ export default function App() {
   useEffect(() => () => { activeInstall.current = null; }, []);
   const registerRefresh = useCallback((fn?: () => void) => { refreshDevices.current = fn ?? null; }, []);
 
-  const prepare = async (action: "check" | "pair" | "reveal" | "forgetSavedTrust") => {
+  const prepare = async (action: "check" | "pair" | "repairSavedTrust" | "reveal" | "forgetSavedTrust") => {
     if (!device || inFlight.current) return;
     inFlight.current = true;
     setBusy(action);
@@ -148,6 +148,9 @@ export default function App() {
             </div>
             {platform === "mac" && usb && <div className="wb-actions">
               <label><input type="checkbox" checked={saveWatchTrust} disabled={busy !== null || noKeyring} onChange={event => setSaveWatchTrust(event.target.checked)} /> {t("wb.save_watch_trust")}</label>
+              <button disabled={busy !== null || noKeyring} onClick={() => void prepare("repairSavedTrust")}>
+                {busy === "repairSavedTrust" ? t("wb.btn_pair_busy") : t("wb.repair_watch_trust")}
+              </button>
               <button disabled={busy !== null} onClick={() => void prepare("forgetSavedTrust")}>{t("wb.forget_watch_trust")}</button>
             </div>}
             {!usb && <p className="wb-note">{t("wb.note_usb")}</p>}

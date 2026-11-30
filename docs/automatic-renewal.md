@@ -65,6 +65,13 @@ needs approval.
 "$watchbridge" --pair-watch-usb "$iphone_udid" "$app_data"
 ```
 
+If a saved session repeatedly fails at `watchAuthentication`, use **Repair
+saved Watch trust** on the wired entry or run `--repair-watch-usb` with the
+same arguments. This explicitly requests a fresh pairing for the identified
+Watch. The old local item remains until the new session authenticates, the
+Watch identity and Developer Mode can be read, and its USB forward closes.
+Tap **Trust** on the Watch if prompted.
+
 Verify again with `--check-saved-watch-usb` in a fresh process. A
 `watchConnectionVerified` value of true confirms a live developer session
 using saved trust. Check `watchDeveloperMode` before starting a paired install.

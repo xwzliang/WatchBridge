@@ -658,6 +658,7 @@
     "s1_step2": "Click “Pair Watch”, keep the Watch unlocked and awake, and confirm the trust prompt on it.",
     "s1_step3": "After the switch appears, go to Settings → Privacy & Security → Developer Mode on the Watch, turn it on, restart and confirm.",
     "save_watch_trust": "Keep this Watch’s trust in the Mac Keychain when pairing",
+    "repair_watch_trust": "Repair saved Watch trust",
     "forget_watch_trust": "Forget saved Watch trust",
     "btn_pair": "Pair Watch",
     "btn_pair_busy": "Confirm trust on the Watch…",

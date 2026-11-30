@@ -354,6 +354,7 @@
     "s1_step3": "显示开关后，前往手表“设置 → 隐私与安全性 → 开发者模式”，开启、重启并确认。",
     "btn_pair": "配对手表",
     "btn_pair_busy": "请在手表上确认信任…",
+    "repair_watch_trust": "修复手表的已保存信任",
     "btn_reveal": "显示开发者模式开关",
     "btn_reveal_busy": "正在请求…",
     "btn_check": "重新检查",

@@ -33,6 +33,7 @@ pub struct WatchSessions(Mutex<HashMap<(String, String), PairingFile>>);
 pub enum Action {
     Check,
     Pair,
+    RepairSavedTrust,
     Reveal,
     ForgetSavedTrust,
 }
@@ -466,7 +467,7 @@ async fn establish_foreground_session(
             Err(_) => return Err(WatchTrustFailure::Unavailable.app_error()),
         }
     }
-    if action != Action::Pair {
+    if !matches!(action, Action::Pair | Action::RepairSavedTrust) {
         return Err(fail("err.watch_pair_first"));
     }
     let phone_pairing =
@@ -539,9 +540,13 @@ pub(crate) async fn prepare_usb_watch(
     action: Action,
     save_trust: bool,
 ) -> Result<WatchStatus, AppError> {
+    let repair = action == Action::RepairSavedTrust;
+    if repair && !cfg!(target_os = "macos") {
+        return Err(fail("err.watch_local_pairing_storage"));
+    }
     let watch_id = paired_watch_id(provider).await?;
     let cache_key = (phone_id.to_owned(), watch_id.clone());
-    let save_trust = action == Action::Pair && save_trust;
+    let save_trust = repair || (action == Action::Pair && save_trust);
     if action == Action::ForgetSavedTrust {
         #[cfg(target_os = "macos")]
         renewal_pairing::forget(&cache_key.0, &watch_id)?;
@@ -565,8 +570,9 @@ pub(crate) async fn prepare_usb_watch(
     };
     #[cfg(not(target_os = "macos"))]
     let saved: Option<PairingFile> = None;
-    let mut trust_saved = saved.is_some();
-    let cached = saved.or(local);
+    let trust_saved = saved.is_some() || save_trust;
+    // An explicit repair needs a fresh transcript even if an older key exists.
+    let cached = if repair { None } else { saved.or(local) };
     if action == Action::Check && cached.is_none() {
         return Ok(WatchStatus {
             name: "Apple Watch".into(),
@@ -581,25 +587,13 @@ pub(crate) async fn prepare_usb_watch(
     }
     let port = forward(provider, LOCKDOWN, "com.apple.mobile.lockdownd").await?;
     let result = async {
-        let pinned = trust_saved || (cfg!(target_os = "macos") && save_trust);
+        let pinned = cfg!(target_os = "macos") && trust_saved;
         let connection = connect_forwarded(provider, port).await?;
         let (mut lockdown, pairing, legacy) =
             establish_foreground_session(connection, provider, sessions, &cache_key, cached, action, pinned)
                 .await?;
         verify_watch_target(&mut lockdown, &watch_id).await?;
         let name = watch_name(&mut lockdown).await;
-        #[cfg(target_os = "macos")]
-        if save_trust {
-            renewal_pairing::save(&cache_key.0, &watch_id, &pairing)?;
-            trust_saved = true;
-        }
-        #[cfg(not(target_os = "macos"))]
-        let _ = save_trust;
-        sessions
-            .0
-            .lock()
-            .unwrap()
-            .insert(cache_key, pairing.clone());
         let enabled = read_developer_mode(&mut lockdown).await?;
         let mut revealed = false;
         if action == Action::Reveal && !enabled {
@@ -625,16 +619,22 @@ pub(crate) async fn prepare_usb_watch(
             finish(result, close_forward(provider, remote_port)).await?;
             revealed = true;
         }
-        Ok(WatchStatus {
+        Ok((WatchStatus {
             name,
             paired: true,
             developer_mode: Some(enabled),
             switch_revealed: revealed,
-            trust_saved,
-        })
+            trust_saved: cfg!(target_os = "macos") && trust_saved,
+        }, pairing))
     }
     .await;
-    finish(result, close_forward(provider, LOCKDOWN)).await
+    let (status, pairing) = finish(result, close_forward(provider, LOCKDOWN)).await?;
+    #[cfg(target_os = "macos")]
+    if save_trust {
+        renewal_pairing::save(&cache_key.0, &watch_id, &pairing)?;
+    }
+    sessions.0.lock().unwrap().insert(cache_key, pairing);
+    Ok(status)
 }
 
 #[cfg(test)]
