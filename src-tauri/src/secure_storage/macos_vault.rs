@@ -12,6 +12,7 @@ use keyring::{
     credential::{CredentialApi, CredentialBuilderApi},
     macos::{MacCredential, MacCredentialBuilder},
 };
+use security_framework::os::macos::keychain::SecKeychain;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -21,8 +22,23 @@ const VAULT_SERVICE: &str = "io.github.xwzliang.watchbridge-local.vault";
 const VAULT_ACCOUNT: &str = "v1";
 const VAULT_ONLY_TARGET: &str = "watchbridge-vault-only";
 
+fn grouped_entry(key: &str) -> Result<Entry> {
+    Entry::new_with_target(VAULT_ONLY_TARGET, KEYRING_SERVICE, key)
+}
+
 pub(crate) fn read_grouped_secret(key: &str) -> Result<Vec<u8>> {
-    Entry::new_with_target(VAULT_ONLY_TARGET, KEYRING_SERVICE, key)?.get_secret()
+    grouped_entry(key)?.get_secret()
+}
+
+pub(super) fn read_grouped_signing_secret(key: &str) -> Result<Vec<u8>> {
+    let entry = grouped_entry(key)?;
+    let vault = entry.get_credential().downcast_ref::<VaultEntry>().ok_or_else(invalid_vault)?;
+    // Lock first so prompt suppression cannot affect another vault operation.
+    // If it is busy, fail promptly rather than waiting on a user's approval.
+    let _lock = vault.lock_with_wait(false)?;
+    let _no_prompts = SecKeychain::disable_user_interaction()
+        .map_err(|error| Error::NoStorageAccess(Box::new(error)))?;
+    vault.load()?.remove(key).map(|secret| secret.0.clone()).ok_or(Error::NoEntry)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -85,6 +101,10 @@ struct VaultEntry {
 
 impl VaultEntry {
     fn lock(&self) -> Result<File> {
+        self.lock_with_wait(self.migrate)
+    }
+
+    fn lock_with_wait(&self, wait: bool) -> Result<File> {
         let lock = || -> std::io::Result<File> {
             fs::create_dir_all(&self.directory)?;
             let file = OpenOptions::new()
@@ -95,7 +115,7 @@ impl VaultEntry {
                 .open(self.directory.join("install.lock"))?;
             // The desktop can look up USB and Wi-Fi records concurrently.
             // A terminal check should never wait for an interactive approval.
-            if self.migrate {
+            if wait {
                 file.lock()?;
             } else {
                 file.try_lock()?;

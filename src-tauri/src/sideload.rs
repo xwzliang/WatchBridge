@@ -32,6 +32,8 @@ pub struct SideloaderGuard<'a> {
     state: &'a SideloaderMutex,
     sideloader: Option<Sideloader>,
     restore_interactive_policy: bool,
+    #[cfg(target_os = "macos")]
+    interactive_storage: Option<Box<dyn isideload::util::storage::SideloadingStorage>>,
 }
 
 impl<'a> SideloaderGuard<'a> {
@@ -42,6 +44,8 @@ impl<'a> SideloaderGuard<'a> {
             state,
             sideloader: Some(sideloader),
             restore_interactive_policy: false,
+            #[cfg(target_os = "macos")]
+            interactive_storage: None,
         })
     }
 
@@ -53,6 +57,11 @@ impl<'a> SideloaderGuard<'a> {
 
     pub(crate) fn require_existing_certificate(&mut self) -> Result<(), AppError> {
         use isideload::sideload::builder::CertificatePolicy;
+        #[cfg(target_os = "macos")]
+        if self.interactive_storage.is_none() {
+            let storage = crate::secure_storage::existing_signing_storage();
+            self.interactive_storage = Some(self.get_mut().replace_storage(storage));
+        }
         self.sideloader = self
             .sideloader
             .take()
@@ -66,6 +75,10 @@ impl<'a> SideloaderGuard<'a> {
 
 impl Drop for SideloaderGuard<'_> {
     fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Some(storage) = self.interactive_storage.take() {
+            self.get_mut().replace_storage(storage);
+        }
         if self.restore_interactive_policy {
             self.sideloader = self.sideloader.take().map(|s| {
                 s.with_certificate_policy(
@@ -218,6 +231,7 @@ async fn renew_with_saved_watch(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SideloadRoute {
     General,
+    Paired,
     Wifi,
     SavedWatchWifi,
 }
@@ -246,7 +260,7 @@ async fn sideload_with_report(
         }
     };
 
-    if route != SideloadRoute::General {
+    if matches!(route, SideloadRoute::Wifi | SideloadRoute::SavedWatchWifi) {
         if device.info.connection_type != "Network" {
             report.problem = Some(RenewalProblem::WifiRequired);
             return Err(AppError::Misc(
@@ -262,6 +276,16 @@ async fn sideload_with_report(
     }
 
     let mut sideloader = SideloaderGuard::take(&sideloader_state)?;
+    #[cfg(target_os = "macos")]
+    if route == SideloadRoute::Paired {
+        let account = sideloader.get_mut().get_email();
+        let has_key = crate::secure_storage::grouped_signing_key_available(account).map_err(|_| {
+            AppError::Misc("WatchBridge could not read the saved signing key from the Mac Keychain.".into())
+        })?;
+        if has_key {
+            sideloader.require_existing_certificate()?;
+        }
+    }
 
     if device.info.connection_type == "Network" {
         // Snapshot the chosen original before routing/signing so replacing the
@@ -496,7 +520,7 @@ pub async fn watch_sideload_operation(
         device_state,
         sideloader_state,
         original.path().to_string_lossy().into_owned(),
-        SideloadRoute::General,
+        SideloadRoute::Paired,
         &mut report,
         &|update| reporter.emit(update),
     )).await;

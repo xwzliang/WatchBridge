@@ -292,7 +292,7 @@ impl Provider for NativeProvider<'_> {
     fn finish(developer: DeveloperSession, email: String, team: DeveloperTeam) -> Session {
         let signer = SideloaderBuilder::new(developer, email)
             .machine_name("iloader".into())
-            .storage(Box::new(KeyringStorage::new(crate::secure_storage::KEYRING_SERVICE.into())))
+            .storage(crate::secure_storage::existing_signing_storage())
             .max_certs_behavior(MaxCertsBehavior::Error)
             .certificate_policy(CertificatePolicy::ReuseExistingOnly)
             .build();

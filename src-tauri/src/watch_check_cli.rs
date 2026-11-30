@@ -204,10 +204,35 @@ fn check(operation: Operation, arguments: Vec<OsString>) -> ResultReport {
     tauri::async_runtime::block_on(run_operation(operation, identifier))
 }
 
+fn saved_signing_key_available(app_data: &Path) -> bool {
+    #[derive(serde::Deserialize)]
+    struct SavedAccounts {
+        ids: Vec<String>,
+    }
+    let Ok(file) = std::fs::File::open(app_data.join("data.json")) else {
+        return false;
+    };
+    let Ok(accounts) = serde_json::from_reader::<_, SavedAccounts>(file) else {
+        return false;
+    };
+    let [account] = accounts.ids.as_slice() else {
+        return false;
+    };
+    crate::secure_storage::configure_vault(app_data, false);
+    crate::secure_storage::grouped_signing_key_available(&account.to_lowercase()).unwrap_or(false)
+}
+
 /// Returns None for ordinary desktop launches and true for a Watch ready to install.
 pub fn run(mut arguments: impl Iterator<Item = OsString>) -> Option<bool> {
     let command = arguments.next()?;
-    let operation = match command.to_str()? {
+    let command = command.to_str()?;
+    if command == "--check-saved-signing-key" {
+        let args: Vec<_> = arguments.collect();
+        let available = matches!(args.as_slice(), [dir] if saved_signing_key_available(Path::new(dir)));
+        println!("{}", serde_json::json!({"savedSigningKeyAvailable": available}));
+        return Some(available);
+    }
+    let operation = match command {
         "--check-saved-watch" => Operation::CheckWifi,
         "--check-saved-watch-usb" => Operation::CheckUsb,
         "--pair-watch-usb" => Operation::PairUsb,

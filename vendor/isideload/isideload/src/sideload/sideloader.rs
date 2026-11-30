@@ -84,6 +84,10 @@ impl Sideloader {
         self
     }
 
+    pub fn replace_storage(&mut self, storage: Box<dyn SideloadingStorage>) -> Box<dyn SideloadingStorage> {
+        std::mem::replace(&mut self.storage, storage)
+    }
+
     /// Sign the app at the provided path and return the path to the signed app bundle (in a temp dir). To sign and install, see [`Self::install_app`].
     pub async fn sign_app<F, Fut>(
         &mut self,

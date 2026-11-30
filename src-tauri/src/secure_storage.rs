@@ -69,6 +69,43 @@ pub fn create_sideloading_storage(
     }
 }
 
+/// The existing-certificate policy only reads signing data. On macOS it
+/// uses the grouped Keychain item without opening a system approval dialog.
+pub(crate) fn existing_signing_storage() -> Box<dyn SideloadingStorage> {
+    #[cfg(target_os = "macos")]
+    return Box::new(GroupedSigningStorage);
+    #[cfg(not(target_os = "macos"))]
+    Box::new(KeyringStorage::new(KEYRING_SERVICE.into()))
+}
+
+#[cfg(target_os = "macos")]
+struct GroupedSigningStorage;
+
+#[cfg(target_os = "macos")]
+impl SideloadingStorage for GroupedSigningStorage {
+    fn retrieve(&self, key: &str) -> Result<Option<String>, rootcause::Report> {
+        let bytes = match macos_vault::read_grouped_signing_secret(key) {
+            Ok(bytes) => bytes,
+            Err(keyring::Error::NoEntry) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let value = String::from_utf8(bytes).map_err(|_| rootcause::report!("Invalid saved signing data"))?;
+        Ok(Some(value))
+    }
+
+    fn store(&self, _key: &str, _value: &str) -> Result<(), rootcause::Report> {
+        Err(rootcause::report!("Existing signing storage is read-only"))
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn grouped_signing_key_available(account: &str) -> Result<bool, rootcause::Report> {
+    use isideload::sideload::cert_identity::private_key_storage_key;
+    let key = private_key_storage_key(account);
+    let secret = GroupedSigningStorage.retrieve(&key)?.map(zeroize::Zeroizing::new);
+    Ok(secret.is_some_and(|value| !value.is_empty()))
+}
+
 /// Read only the saved storage preference; never probe credentials at startup or scheduling.
 pub(crate) fn saved_credentials_policy(
     app: &AppHandle,

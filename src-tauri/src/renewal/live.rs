@@ -24,7 +24,6 @@ use isideload::{
         install::install_app,
         sideloader::Sideloader,
     },
-    util::keyring_storage::KeyringStorage,
 };
 use rootcause::Report;
 use std::{
