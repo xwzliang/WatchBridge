@@ -28,6 +28,13 @@ use plist::Dictionary;
 use rootcause::{option_ext::OptionExt, prelude::*};
 use tracing::{info, warn};
 
+/// A verified Watch pairing record selected for a repeat install.
+pub struct SavedWatchInstall<'a> {
+    pub iphone_id: &'a str,
+    pub watch_id: &'a str,
+    pub pairing: &'a idevice::pairing_file::PairingFile,
+}
+
 /// Milestones in the signed installation flow. They carry local evidence only.
 pub enum InstallEvidence<'a> {
     Signing,
@@ -368,44 +375,88 @@ impl Sideloader {
         F: Fn(f32) -> Fut,
         Fut: Future<Output = ()>,
     {
+        self.install_app_recorded_with_saved_watch(
+            device_provider,
+            app_path,
+            None,
+            increased_memory_limit,
+            progress_callback,
+            observer,
+            evidence,
+        ).await
+    }
+
+    /// Install using previously saved Watch trust when supplied.
+    pub async fn install_app_recorded_with_saved_watch<F, Fut>(
+        &mut self,
+        device_provider: &impl IdeviceProvider,
+        app_path: PathBuf,
+        saved_watch: Option<SavedWatchInstall<'_>>,
+        increased_memory_limit: bool,
+        progress_callback: Option<F>,
+        observer: &crate::sideload::progress::ProgressObserver<'_>,
+        evidence: &mut (impl FnMut(InstallEvidence<'_>) + Send),
+    ) -> Result<Option<SpecialApp>, Report>
+    where
+        F: Fn(f32) -> Fut,
+        Fut: Future<Output = ()>,
+    {
         use crate::sideload::progress::{InstallProgress, InstallStage};
+        use crate::sideload::watch_install::{SavedWatchError, check_saved_watch, install_saved_watch_apps};
         observer(InstallProgress::stage(InstallStage::Preparing));
         let device_info = IdeviceInfo::from_device(device_provider).await?;
+        let verified_watch = if let Some(saved) = &saved_watch {
+            if device_info.udid != saved.iphone_id {
+                bail!("Connected iPhone does not match the saved Watch pairing");
+            }
+            let status = check_saved_watch(device_provider, saved.watch_id, saved.pairing).await?;
+            if !status.developer_mode {
+                bail!(SavedWatchError::DeveloperMode);
+            }
+            Some((saved.watch_id, status.name))
+        } else {
+            None
+        };
 
         let team = self.get_team().await?;
         self.dev_session
             .ensure_device_registered(&team, &device_info.name, &device_info.udid, None)
             .await?;
 
-        let mut provisioning_companion_proxy = CompanionProxy::connect(device_provider)
-            .await
-            .context("Failed to connect to Apple Watch companion proxy")?;
-
-        let paired_watches = provisioning_companion_proxy
-            .get_device_registry()
-            .await
-            .context("Failed to list paired Apple Watch devices")?;
-
-        for watch_udid in paired_watches {
-            let watch_name = provisioning_companion_proxy
-                .get_value(&watch_udid, "DeviceName")
-                .await
-                .ok()
-                .and_then(|value| value.as_string().map(str::to_string))
-                .unwrap_or_else(|| "Apple Watch".to_string());
-
+        if let Some((watch_id, watch_name)) = verified_watch {
             self.dev_session
-                .ensure_device_registered(
-                    &team,
-                    &watch_name,
-                    &watch_udid,
-                    Some(DeveloperDeviceType::Watchos),
-                )
+                .ensure_device_registered(&team, &watch_name, watch_id, Some(DeveloperDeviceType::Watchos))
                 .await
-                .context("Failed to register paired Apple Watch as a development device")?;
-        }
+                .context("Failed to register the saved Apple Watch")?;
+        } else {
+            let mut provisioning_companion_proxy = CompanionProxy::connect(device_provider)
+                .await
+                .context("Failed to connect to Apple Watch companion proxy")?;
 
-        drop(provisioning_companion_proxy);
+            let paired_watches = provisioning_companion_proxy
+                .get_device_registry()
+                .await
+                .context("Failed to list paired Apple Watch devices")?;
+
+            for watch_udid in paired_watches {
+                let watch_name = provisioning_companion_proxy
+                    .get_value(&watch_udid, "DeviceName")
+                    .await
+                    .ok()
+                    .and_then(|value| value.as_string().map(str::to_string))
+                    .unwrap_or_else(|| "Apple Watch".to_string());
+
+                self.dev_session
+                    .ensure_device_registered(
+                        &team,
+                        &watch_name,
+                        &watch_udid,
+                        Some(DeveloperDeviceType::Watchos),
+                    )
+                    .await
+                    .context("Failed to register paired Apple Watch as a development device")?;
+            }
+        }
 
         evidence(InstallEvidence::Signing);
         observer(InstallProgress::stage(InstallStage::Signing));
@@ -421,6 +472,12 @@ impl Sideloader {
         let install: Result<(), Report> = async {
             let signed_bundle = Bundle::new(signed_app_path.clone())?;
             evidence(InstallEvidence::Signed(&signed_bundle));
+            if let Some(saved) = &saved_watch {
+                let status = check_saved_watch(device_provider, saved.watch_id, saved.pairing).await?;
+                if !status.developer_mode {
+                    bail!(SavedWatchError::DeveloperMode);
+                }
+            }
             evidence(InstallEvidence::InstallingPhone);
             observer(InstallProgress::stage(InstallStage::PhoneInstall));
             info!("Transferring App...");
@@ -446,17 +503,23 @@ impl Sideloader {
             if !watch_apps.is_empty() {
                 evidence(InstallEvidence::InstallingWatch);
                 info!("Installing Apple Watch companion app...");
-                crate::sideload::watch_install::install_watch_apps_observed(
-                    device_provider,
-                    watch_apps,
-                    &self.machine_name,
-                    |progress| {
-                        info!("Installing Apple Watch app: {}%", progress);
-                    },
-                    observer,
-                )
-                .await
-                .context("Failed to install Apple Watch companion app")?;
+                if let Some(saved) = &saved_watch {
+                    install_saved_watch_apps(
+                        device_provider, saved.watch_id, saved.pairing, watch_apps, observer,
+                    ).await?;
+                } else {
+                    crate::sideload::watch_install::install_watch_apps_observed(
+                        device_provider,
+                        watch_apps,
+                        &self.machine_name,
+                        |progress| {
+                            info!("Installing Apple Watch app: {}%", progress);
+                        },
+                        observer,
+                    )
+                    .await
+                    .context("Failed to install Apple Watch companion app")?;
+                }
                 evidence(InstallEvidence::WatchInstalled);
             }
             Ok(())

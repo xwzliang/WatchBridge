@@ -464,6 +464,32 @@ async fn sideload_with_report(
     }
 
     let provider = get_provider(&device.info).await?;
+    #[cfg(target_os = "macos")]
+    if route == SideloadRoute::Paired
+        && device.info.connection_type == "USB"
+        && device.info.network_address.is_none()
+        && let Some((watch_id, pairing)) = crate::watch_setup::grouped_usb_watch(&provider, &device.info.udid).await?
+    {
+        use isideload::sideload::{sideloader::SavedWatchInstall, watch_install::{SavedWatchError, SavedWatchStage}};
+        return sideloader.get_mut().install_app_recorded_with_saved_watch(
+            &provider,
+            app_path.into(),
+            Some(SavedWatchInstall { iphone_id: &device.info.udid, watch_id: &watch_id, pairing: &pairing }),
+            false,
+            None::<fn(f32) -> std::future::Ready<()>>,
+            observer,
+            &mut |event| report.observe_install(event),
+        ).await.map_err(|error| {
+            if error.iter_reports().any(|cause| {
+                cause.downcast_current_context::<SavedWatchError>().is_some()
+                    || cause.downcast_current_context::<SavedWatchStage>().is_some()
+            }) {
+                crate::watch_setup::SavedWatchConnectionError::Receiver(error).into()
+            } else {
+                error.into()
+            }
+        });
+    }
 
     let special = sideloader
         .get_mut()

@@ -330,6 +330,16 @@ pub(crate) async fn connect_saved_watch(
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) async fn grouped_usb_watch(
+    provider: &impl IdeviceProvider,
+    phone_id: &str,
+) -> Result<Option<(String, PairingFile)>, AppError> {
+    let watch_id = paired_watch_id(provider).await?;
+    let pairing = renewal_pairing::load_for_usb_pair(phone_id, &watch_id)?;
+    Ok(pairing.map(|pairing| (watch_id, pairing)))
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) async fn authenticate_saved_watch(
     provider: &impl IdeviceProvider,
     phone_id: &str,

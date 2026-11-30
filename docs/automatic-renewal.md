@@ -85,8 +85,12 @@ After USB works, check the saved Wi-Fi connection separately.
 
 ## Record the first paired install
 
-The main **Sign and install** flow shows an **Installation receipt** after the
-attempt. The safe result report includes the SHA-256 of the retained original
+The main **Sign and install** flow on macOS uses any saved shared-item Watch
+trust for the exact wired iPhone and Watch. It checks Developer Mode before
+signing and rechecks the Watch before uploading to the iPhone. A failed saved
+session stops this route and keeps the saved record available for recovery.
+
+The flow shows an **Installation receipt** after the attempt. The safe result report includes the SHA-256 of the retained original
 IPA, the signed-profile expiry for each app, the result on each device and the
 completion time. A Watch failure preserves an already confirmed iPhone
 install. A missing expiry stays unknown. WatchBridge also writes the receipt
