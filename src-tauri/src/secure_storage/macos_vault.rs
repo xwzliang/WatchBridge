@@ -2,6 +2,7 @@
 use std::{
     any::Any,
     collections::BTreeMap,
+    fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -15,7 +16,6 @@ use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::KEYRING_SERVICE;
-use crate::install_lock::InstallLease;
 
 const VAULT_SERVICE: &str = "io.github.xwzliang.watchbridge-local.vault";
 const VAULT_ACCOUNT: &str = "v1";
@@ -76,8 +76,25 @@ struct VaultEntry {
 }
 
 impl VaultEntry {
-    fn lock(&self) -> Result<InstallLease> {
-        InstallLease::acquire_service(&self.directory).map_err(|_| {
+    fn lock(&self) -> Result<File> {
+        let lock = || -> std::io::Result<File> {
+            fs::create_dir_all(&self.directory)?;
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(self.directory.join("install.lock"))?;
+            // The desktop can look up USB and Wi-Fi records concurrently.
+            // A terminal check should never wait for an interactive approval.
+            if self.migrate {
+                file.lock()?;
+            } else {
+                file.try_lock()?;
+            }
+            Ok(file)
+        };
+        lock().map_err(|_| {
             Error::NoStorageAccess(Box::new(std::io::Error::other(
                 "WatchBridge credential storage is busy or unavailable",
             )))
@@ -211,14 +228,34 @@ mod tests {
     }
 
     #[test]
-    fn a_locked_or_corrupted_vault_is_not_replaced_or_bypassed() {
+    fn concurrent_desktop_requests_wait_and_terminal_checks_fail_fast() {
+        let directory = directory();
+        let vault = Arc::new(MockCredential::default());
+        let mut password = entry(&directory, vault.clone(), "sign-in");
+        let lock = password.lock().unwrap();
+        password.migrate = false;
+        assert!(matches!(password.get_secret(), Err(Error::NoStorageAccess(_))));
+        let pairing = entry(&directory, vault.clone(), "watch-trust");
+        let (complete, completion) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            complete.send(pairing.set_secret(b"synthetic")).unwrap();
+        });
+        assert!(matches!(
+            completion.recv_timeout(std::time::Duration::from_millis(50)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+        drop(lock);
+        completion.recv().unwrap().unwrap();
+        worker.join().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_corrupted_vault_is_not_replaced_or_bypassed() {
         let directory = directory();
         let vault = Arc::new(MockCredential::default());
         let password = entry(&directory, vault.clone(), "sign-in");
         password.legacy.set_password("synthetic old password").unwrap();
-        let lock = password.lock().unwrap();
-        assert!(matches!(password.get_secret(), Err(Error::NoStorageAccess(_))));
-        drop(lock);
         vault.set_secret(b"invalid vault bytes").unwrap();
         assert!(matches!(password.get_secret(), Err(Error::PlatformFailure(_))));
         assert!(matches!(password.set_secret(b"replacement"), Err(Error::PlatformFailure(_))));
