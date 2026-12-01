@@ -97,6 +97,10 @@ transfers only the Watch app and reports success as `watchAppInstalled`.
 Its output omits native device error details and account data. The original
 app signatures and the current renewal enrollment stay in place.
 
+A Watch app may declare a required boolean entitlement in its Info.plist
+using `WatchBridgeRequiredWatchEntitlement`. WatchBridge checks that Apple's
+Watch profile grants the declared entitlement before signing or installation.
+
 ## Building on Linux
 
 Uses the system `usbmuxd` daemon (socket `/var/run/usbmuxd`); install and start it

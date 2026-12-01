@@ -11,7 +11,7 @@ use crate::{
         TeamSelection,
         application::{Application, SpecialApp},
         builder::{CertificatePolicy, MaxCertsBehavior},
-        bundle::Bundle,
+        bundle::{Bundle, verify_required_watch_entitlement},
         cert_identity::CertificateIdentity,
         sign,
     },
@@ -254,6 +254,11 @@ impl Sideloader {
 
             let parsed_profile = ProvisioningProfile::parse(profile.encoded_profile.as_ref())?;
             let entitlements = parsed_profile.entitlements().clone();
+            if let Some(watch) = app.bundle.watch_apps().iter()
+                .find(|watch| watch.bundle_identifier() == Some(bundle_id.as_str()))
+            {
+                verify_required_watch_entitlement(&watch.app_info, &entitlements)?;
+            }
 
             provisioning_profiles.push((bundle_id, profile, entitlements));
         }

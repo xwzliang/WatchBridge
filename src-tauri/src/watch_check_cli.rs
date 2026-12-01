@@ -12,7 +12,7 @@ use idevice::{
     usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdDevice},
 };
 use isideload::sideload::{
-    bundle::Bundle,
+    bundle::{Bundle, verify_required_watch_entitlement},
     lockdown_tls::start_pinned_lockdown_session,
     watch_install::{SavedWatchStage, install_saved_watch_apps},
 };
@@ -314,6 +314,7 @@ fn prepare_signed_companion(
     let companion = embedded_companion(&bundle)?;
     let host_profile = read_profile(&bundle)?;
     let watch_profile = read_profile(companion)?;
+    verify_required_watch_entitlement(&companion.app_info, watch_profile.entitlements()).ok()?;
     let team = host_profile.plist().get("Entitlements")?.as_dictionary()?
         .get("com.apple.developer.team-identifier")?.as_string()?;
     let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()?;

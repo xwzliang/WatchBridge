@@ -22,6 +22,39 @@ pub struct Bundle {
     _libraries: Vec<String>,
 }
 
+const REQUIRED_WATCH_ENTITLEMENT: &str = "WatchBridgeRequiredWatchEntitlement";
+
+#[test]
+fn required_watch_entitlement_must_be_granted_by_the_profile() {
+    let mut info = Dictionary::new();
+    let mut entitlements = Dictionary::new();
+    let healthkit = "com.apple.developer.healthkit";
+    assert!(verify_required_watch_entitlement(&info, &entitlements).is_ok());
+    info.insert(REQUIRED_WATCH_ENTITLEMENT.into(), "".into());
+    assert!(verify_required_watch_entitlement(&info, &entitlements).is_ok());
+    info.insert(REQUIRED_WATCH_ENTITLEMENT.into(), healthkit.into());
+    assert!(verify_required_watch_entitlement(&info, &entitlements).is_err());
+    entitlements.insert(healthkit.into(), false.into());
+    assert!(verify_required_watch_entitlement(&info, &entitlements).is_err());
+    entitlements.insert(healthkit.into(), true.into());
+    assert!(verify_required_watch_entitlement(&info, &entitlements).is_ok());
+    info.insert(REQUIRED_WATCH_ENTITLEMENT.into(), true.into());
+    assert!(verify_required_watch_entitlement(&info, &entitlements).is_err());
+}
+
+pub fn verify_required_watch_entitlement(app_info: &Dictionary, entitlements: &Dictionary) -> Result<(), Report> {
+    let Some(requirement) = app_info.get(REQUIRED_WATCH_ENTITLEMENT) else {
+        return Ok(());
+    };
+    let Some(key) = requirement.as_string() else {
+        bail!("Invalid required Watch entitlement declaration");
+    };
+    if !key.is_empty() && entitlements.get(key).and_then(Value::as_boolean) != Some(true) {
+        bail!("The Watch provisioning profile does not grant the required entitlement: {}", key);
+    }
+    Ok(())
+}
+
 impl Bundle {
     pub fn new(bundle_dir: PathBuf) -> Result<Self, Report> {
         let mut bundle_path = bundle_dir;
