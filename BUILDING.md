@@ -77,6 +77,26 @@ Three behaviours differ on macOS today:
 - The device side uses the system `usbmuxd` socket, so no driver install is
   needed and no Apple Mobile Device Service equivalent must be running.
 
+### Install an already signed Watch companion over USB
+
+Use the terminal command with a trusted USB iPhone, its saved Watch trust and
+an Xcode-signed iPhone app bundle containing one Watch companion. Supply the
+registered device identifiers and the existing WatchBridge application data
+directory.
+
+```bash
+"$watchbridge_app/Contents/MacOS/iloader" --install-signed-watch-usb \
+  "$phone_id" "$app_data" "$watch_id" "$signed_iphone_app"
+```
+
+The command checks a private copy of both signatures and profiles before
+connecting. The profiles must be valid for the same team and the selected
+devices. The Watch must authenticate through saved trust and have Developer
+Mode enabled. Install the matching iPhone app separately first. The command
+transfers only the Watch app and reports success as `watchAppInstalled`.
+Its output omits native device error details and account data. The original
+app signatures and the current renewal enrollment stay in place.
+
 ## Building on Linux
 
 Uses the system `usbmuxd` daemon (socket `/var/run/usbmuxd`); install and start it

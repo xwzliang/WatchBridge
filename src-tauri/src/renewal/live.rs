@@ -385,7 +385,7 @@ fn classify(error: &Report, fallback: Failure) -> Failure {
     classified
 }
 
-fn validate_profile(
+pub(crate) fn validate_profile(
     profile: &plist::Dictionary,
     bundle_id: &str,
     team: &str,
