@@ -225,3 +225,14 @@ GitHub releases.
 The Windows startup entry is removed when you turn the option off. Turn it off
 before deleting iLoader, or remove the `iLoaderRenewal` value under
 `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` manually.
+
+
+An enrolled Watch can answer its iPhone app while the Mac's installation
+relay is unavailable. After an empty or interrupted registry response the
+installer briefly listens for a device change and reads the registry again
+on a fresh connection. An empty registry remains a connectivity failure.
+An unexpected Watch identity stops the attempt. The terminal check reports
+`companionRegistryService` if the iPhone could not open the relay and
+`companionRegistry` if its list was unavailable. If macOS lists only a
+Network transport, USB charging alone does not establish a wired data path.
+[CompanionProxy service operations](https://github.com/doronz88/pymobiledevice3/blob/master/pymobiledevice3/services/companion.py)

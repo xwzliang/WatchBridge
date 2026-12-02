@@ -20,6 +20,8 @@ pub enum SavedWatchError {
 
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 pub enum SavedWatchStage {
+    #[error("Opening the iPhone companion registry service")]
+    RegistryService,
     #[error("Checking the iPhone Watch registry")]
     Registry,
     #[error("Opening Watch forwarding on the iPhone")]
@@ -37,6 +39,7 @@ pub enum SavedWatchStage {
 impl SavedWatchStage {
     pub fn code(self) -> &'static str {
         match self {
+            Self::RegistryService => "companionRegistryService",
             Self::Registry => "companionRegistry",
             Self::ForwardRequest => "forwardRequest",
             Self::ForwardSocket => "forwardedSocket",
@@ -80,12 +83,34 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<CompanionProxy, Report>>,
 {
-    let registry = {
-        let mut proxy = connect().await.context(SavedWatchStage::Registry)?;
-        watch_step(proxy.get_device_registry()).await.context(SavedWatchStage::Registry)?
-    };
-    require_bound_watch(&registry, pairing_id, expected_watch)
-        .context(SavedWatchStage::Registry)?;
+    use std::time::Duration;
+
+    if expected_watch.is_empty() || pairing_id != Some(expected_watch) {
+        bail!(SavedWatchError::WrongWatch);
+    }
+    // An empty or closed registry can be transient after a reconnect. Wait
+    // briefly for a device event, then re-read on a new proxy. The event is
+    // only a wake-up signal and never establishes the identity of the target.
+    for attempt in 0..2 {
+        let mut proxy = connect().await.context(SavedWatchStage::RegistryService)?;
+        match watch_step(proxy.get_device_registry()).await {
+            Ok(registry) if !registry.is_empty() => {
+                require_bound_watch(&registry, pairing_id, expected_watch)
+                    .context(SavedWatchStage::Registry)?;
+                break;
+            }
+            Ok(_) if attempt == 1 => bail!(SavedWatchStage::Registry),
+            Err(error) if attempt == 1 => return Err(error.context(SavedWatchStage::Registry).into()),
+            _ => {}
+        }
+        drop(proxy);
+        let wait = async {
+            let mut events = connect().await?.listen_for_devices().await?;
+            events.next().await?;
+            Ok::<_, Report>(())
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(2), wait).await;
+    }
     // The phone can close the registry socket after its reply. Open a fresh
     // CompanionProxy client for forwarding, as foreground Watch setup does.
     let mut proxy = connect().await.context(SavedWatchStage::ForwardRequest)?;
@@ -234,6 +259,39 @@ mod tests {
         .unwrap();
         assert_eq!(opened, 34567);
         assert!(sockets.next().is_none());
+    }
+
+    #[tokio::test]
+    async fn temporary_empty_registry_recovers_only_after_exact_watch_is_listed() {
+        for recovered in [Some("watch-a"), Some("another-watch"), None] {
+            let mut sockets = vec![
+                single_command_proxy("GetDeviceRegistry", Dictionary::from_iter([
+                    ("PairedDevicesArray", Value::Array(vec![])),
+                ])),
+                single_command_proxy("StartListeningForDevices", Dictionary::new()),
+                single_command_proxy("GetDeviceRegistry", Dictionary::from_iter([
+                    ("PairedDevicesArray", Value::Array(recovered.into_iter().map(Value::from).collect())),
+                ])),
+            ];
+            if recovered == Some("watch-a") {
+                sockets.push(single_command_proxy("StartForwardingServicePort", Dictionary::from_iter([
+                    ("CompanionProxyServicePort", Value::Integer(34567.into())),
+                ])));
+            }
+            let mut sockets = sockets.into_iter();
+            let result = forward_watch_lockdown(
+                || std::future::ready(Ok(sockets.next().expect("unexpected proxy connection"))),
+                "watch-a", Some("watch-a"),
+            ).await;
+            match recovered {
+                Some("watch-a") => assert_eq!(result.unwrap(), 34567),
+                Some(_) => assert!(result.unwrap_err().iter_reports().any(|r|
+                    r.downcast_current_context::<super::SavedWatchError>().is_some())),
+                None => assert!(!result.unwrap_err().iter_reports().any(|r|
+                    r.downcast_current_context::<super::SavedWatchError>().is_some())),
+            }
+            assert!(sockets.next().is_none());
+        }
     }
 
     #[test]
