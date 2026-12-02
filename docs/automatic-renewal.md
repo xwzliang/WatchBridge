@@ -236,3 +236,10 @@ An unexpected Watch identity stops the attempt. The terminal check reports
 `companionRegistry` if its list was unavailable. If macOS lists only a
 Network transport, USB charging alone does not establish a wired data path.
 [CompanionProxy service operations](https://github.com/doronz88/pymobiledevice3/blob/master/pymobiledevice3/services/companion.py)
+
+
+On macOS, **Replace IPA** asks Xcode to close the enrolled app if it is
+running on a device that CoreDevice can reach. It matches the signed bundle
+identifier, installed container and main executable. It uses normal process
+termination and continues with the system installer when Xcode cannot see a
+device. Scheduled renewals do not request app termination.

@@ -85,6 +85,7 @@
     "pause": "Pause",
     "resume": "Resume",
     "replace": "Replace IPA",
+    "replace_hint": "Close the running app on reachable devices and install its replacement.",
     "remove": "Remove from automatic renewal",
     "details": "View details",
     "remove_explanation": "Remove {{app}} from automatic renewal? Its installed app and your original IPA file stay in place.",

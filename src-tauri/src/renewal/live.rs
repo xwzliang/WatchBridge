@@ -92,6 +92,8 @@ pub(crate) async fn manage_product(
         .map_err(|_| "App directory unavailable")?;
     let mut backend = LiveBackend::new(directory.clone(), anisette_url)?;
     backend.storage_policy = crate::secure_storage::saved_credentials_policy(&app);
+    #[cfg(target_os = "macos")]
+    { backend.close_replacement = matches!(&action, super::product::Action::Replace { .. }); }
     super::product::execute(
         &directory,
         &mut ProductServices { app, backend },
@@ -159,6 +161,8 @@ struct Session {
     team: DeveloperTeam,
 }
 pub struct LiveBackend {
+    #[cfg(target_os = "macos")]
+    close_replacement: bool,
     directory: PathBuf,
     anisette_url: String,
     job: Option<Enrollment>,
@@ -175,6 +179,8 @@ impl LiveBackend {
         Ok(Self {
             directory,
             anisette_url,
+            #[cfg(target_os = "macos")]
+            close_replacement: false,
             job: None,
             prepared: None,
             connection: None,
@@ -618,6 +624,12 @@ impl Backend for LiveBackend {
             ).await.map_err(|error| watch_receiver_failure(&error, Failure::Installation))?;
             require_watch_developer_mode(checked.developer_mode)?;
         }
+        #[cfg(target_os = "macos")]
+        if self.close_replacement {
+            if let (Some(job), Ok(bundle)) = (&self.job, Bundle::new(signed.path.clone())) {
+                super::target_process::close_running(&job.phone_id, &bundle);
+            }
+        }
         tokio::time::timeout(
             Duration::from_secs(300),
             Box::pin(install_app(
@@ -639,6 +651,11 @@ impl Backend for LiveBackend {
         };
         let bundle = Bundle::new(signed.path.clone())
             .map_err(|error| classify(&error, Failure::ArchiveChanged))?;
+        if self.close_replacement {
+            for app in bundle.watch_apps() {
+                super::target_process::close_running(&watch.watch_id, app);
+            }
+        }
         isideload::sideload::watch_install::install_saved_watch_apps(
             &watch.phone.provider, &watch.watch_id, &watch.pairing, bundle.watch_apps(), &|_| {},
         ).await.map_err(|error| watch_receiver_failure(&error, Failure::Installation))?;
