@@ -49,6 +49,7 @@ export function RenewalSetups({ device, account }: { device: DeviceInfo | null; 
   const remoteAnisetteUrl = /^https?:\/\//i.test(anisetteServer) ? anisetteServer : `https://${anisetteServer}`;
   const anisetteUrl = platform === "mac" ? "native:macos" : remoteAnisetteUrl;
   const request = useRef(0);
+  const actionsInProgress = useRef(0);
   const mounted = useRef(true);
   const date = (value: number | null) => value === null ? t("apps.unknown") : new Date(value * 1000).toLocaleString();
   const failure = (value: unknown) => typeof value === "string" ? value : t("apps.action_failed");
@@ -76,7 +77,7 @@ export function RenewalSetups({ device, account }: { device: DeviceInfo | null; 
   useEffect(() => {
     mounted.current = true; void refresh();
     const changed = listen("renewal-changed", () => { void refresh(); });
-    const focused = () => { void refresh(); };
+    const focused = () => { if (actionsInProgress.current === 0) void refresh(); };
     window.addEventListener("focus", focused);
     return () => {
       mounted.current = false;
@@ -87,10 +88,14 @@ export function RenewalSetups({ device, account }: { device: DeviceInfo | null; 
   }, [refresh]);
   const act = async (action: () => Promise<unknown>, control = false) => {
     const setWorking = control ? setControlBusy : setBusy;
+    actionsInProgress.current += 1;
     setWorking(true); setError(null); setMessage(null);
     try { await action(); }
     catch (value) { if (mounted.current) setError(failure(value)); }
-    finally { if (mounted.current) { await refresh(); setWorking(false); } }
+    finally {
+      actionsInProgress.current -= 1;
+      if (mounted.current) { await refresh(); setWorking(false); }
+    }
   };
   const chooseIpa = async () => {
     const path = await open({ multiple: false, filters: [{ name: "IPA", extensions: ["ipa"] }] });

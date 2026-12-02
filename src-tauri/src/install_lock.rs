@@ -55,6 +55,8 @@ pub(crate) fn exiting() -> bool {
     gate().0.lock().unwrap().exiting
 }
 
+pub(crate) const INSTALL_BUSY: &str = "Another installation is running. Wait for it to finish and try again.";
+
 pub struct InstallLease {
     file: File,
     _operation: Option<Operation>,
@@ -85,10 +87,11 @@ impl InstallLease {
             .map_err(|e| {
                 AppError::Filesystem("Unable to open install lock".into(), e.to_string())
             })?;
-        file.try_lock().map_err(|_| {
-            AppError::Misc(
-                "Another installation is running. Wait for it to finish and try again.".into(),
-            )
+        file.try_lock().map_err(|error| match error {
+            std::fs::TryLockError::WouldBlock => AppError::Misc(INSTALL_BUSY.into()),
+            std::fs::TryLockError::Error(error) => {
+                AppError::Filesystem("Unable to acquire install lock".into(), error.to_string())
+            }
         })?;
         Ok(Self {
             file,

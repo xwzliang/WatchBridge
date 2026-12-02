@@ -858,3 +858,19 @@ async fn paired_enrollment_installs_both_and_waits_for_the_local_maintenance_win
     assert_eq!(saved.watch.unwrap().profile_expiry, Some(next + 7 * DAY));
     assert_eq!(runtime.engine.calls.lock().unwrap().len(), 7);
 }
+
+
+#[tokio::test]
+async fn picker_refresh_releases_catalog_before_the_install_action_starts() {
+    let root = std::env::temp_dir().join(format!("watchbridge-picker-lock-{}", std::process::id()));
+    let refresh = super::Catalog::acquire(&root).unwrap();
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        drop(refresh);
+    });
+    let install = super::acquire_for_action(&root).await.unwrap();
+    release.await.unwrap();
+    assert!(super::Catalog::acquire(&root).is_err());
+    drop(install);
+    std::fs::remove_dir_all(root).unwrap();
+}

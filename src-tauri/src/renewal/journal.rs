@@ -25,8 +25,10 @@ impl FileJournal {
         {
             return Err("Invalid enrollment id".into());
         }
-        let lease = InstallLease::acquire(app_directory)
-            .map_err(|_| "Another installation is running or the lock is unavailable")?;
+        let lease = InstallLease::acquire(app_directory).map_err(|error| match error {
+            crate::error::AppError::Misc(message) => message,
+            _ => "Unable to open the local installation lock. Check access to WatchBridge’s app data.".into(),
+        })?;
         let directory = app_directory.join("renewal");
         fs::create_dir_all(&directory).map_err(|_| "Unable to create renewal directory")?;
         Ok(Self {

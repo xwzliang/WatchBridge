@@ -86,6 +86,20 @@ pub struct ResultView {
     pub enabled: bool,
 }
 
+/// Returning from the file picker also starts a short catalog refresh. Retry
+/// admission only, before selecting, signing or submitting anything.
+async fn acquire_for_action(directory: &Path) -> Result<Catalog, String> {
+    for _ in 0..12 {
+        match Catalog::acquire(directory) {
+            Err(error) if error == crate::install_lock::INSTALL_BUSY => {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            result => return result,
+        }
+    }
+    Catalog::acquire(directory)
+}
+
 /// Shared command orchestration: owns the real install lease from local selection
 /// through all external phases, host preference persistence, and final commit.
 pub(crate) async fn execute<S: Services, C: Clock>(
@@ -94,7 +108,7 @@ pub(crate) async fn execute<S: Services, C: Clock>(
     clock: &C,
     action: Action,
 ) -> Result<ResultView, String> {
-    let catalog = Catalog::acquire(directory)?;
+    let catalog = acquire_for_action(directory).await?;
     let (id, mut job, replacement, enable, recovery, fresh) = match action {
         Action::Install {
             source,
