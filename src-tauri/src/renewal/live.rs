@@ -67,7 +67,7 @@ impl super::product::Services for ProductServices {
     async fn paired_watch(&mut self, phone: &str) -> Result<String, String> {
         let watch = crate::watch_setup::connect_watch_for_renewal(phone, None)
             .await
-            .map_err(|error| format!("Paired device check failed: {:?}", saved_watch_failure(error)))?;
+            .map_err(|error| super::product::foreground_failure(&saved_watch_failure(error), true))?;
         require_watch_developer_mode(watch.status.developer_mode)
             .map_err(|_| "Turn on Developer Mode on the paired Watch")?;
         Ok(watch.watch_id)
@@ -207,6 +207,9 @@ fn saved_watch_failure(error: crate::watch_setup::SavedWatchConnectionError) -> 
     use crate::watch_setup::SavedWatchConnectionError as Error;
     match error {
         Error::Phone(problem) => phone_failure(problem),
+        Error::Registry(crate::error::AppError::Misc(code)) if code == "err.watch_locked" => Failure::DeviceLocked,
+        Error::Registry(crate::error::AppError::Misc(code)) if code == "err.watch_denied_retry" => Failure::TrustRequired,
+        Error::Registry(crate::error::AppError::Misc(code)) if code == "err.watch_multiple" => Failure::WrongDevice,
         Error::Registry(_) => Failure::Offline,
         Error::MissingTrust | Error::Keychain(_) => Failure::TrustRequired,
         Error::Receiver(error) => watch_receiver_failure(&error, Failure::Offline),

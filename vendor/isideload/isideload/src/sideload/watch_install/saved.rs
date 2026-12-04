@@ -109,7 +109,12 @@ where
             events.next().await?;
             Ok::<_, Report>(())
         };
-        let _ = tokio::time::timeout(Duration::from_secs(2), wait).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        if let Ok(Err(_)) = tokio::time::timeout_at(deadline, wait).await {
+            // A closed event stream is not a device event. Give the registry
+            // the rest of its reconnect interval before the final lookup.
+            tokio::time::sleep_until(deadline).await;
+        }
     }
     // The phone can close the registry socket after its reply. Open a fresh
     // CompanionProxy client for forwarding, as foreground Watch setup does.
@@ -292,6 +297,35 @@ mod tests {
             }
             assert!(sockets.next().is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn closed_event_stream_allows_time_for_the_registry_to_recover() {
+        let start = tokio::time::Instant::now();
+        let mut commands = 0;
+        let result = forward_watch_lockdown(|| {
+            commands += 1;
+            let proxy = match commands {
+                1 | 3 => {
+                    let visible = start.elapsed() >= std::time::Duration::from_secs(2);
+                    let devices = if visible { vec![Value::from("watch-a")] } else { vec![] };
+                    single_command_proxy("GetDeviceRegistry", Dictionary::from_iter([
+                        ("PairedDevicesArray", Value::Array(devices)),
+                    ]))
+                }
+                2 => {
+                    let (client, closed) = tokio::io::duplex(128);
+                    drop(closed);
+                    CompanionProxy::new(Idevice::new(Box::new(client), "closed event stream"))
+                }
+                4 => single_command_proxy("StartForwardingServicePort", Dictionary::from_iter([
+                    ("CompanionProxyServicePort", Value::Integer(34567.into())),
+                ])),
+                _ => panic!("unexpected proxy connection"),
+            };
+            std::future::ready(Ok(proxy))
+        }, "watch-a", Some("watch-a")).await;
+        assert_eq!(result.unwrap(), 34567);
     }
 
     #[test]

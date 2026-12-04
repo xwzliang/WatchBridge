@@ -52,6 +52,7 @@ struct TeamAttempt {
 pub struct SetupView {
     pub display_name: String,
     pub pending_install: bool,
+    pub can_retry_pending: bool,
     pub can_recover: bool,
     pub attempt: Option<super::Attempt>,
     pub failure_evidence: Option<super::FailureEvidence>,
@@ -118,6 +119,7 @@ impl Record {
             Self::Draft(draft) => SetupView {
                 display_name: bundle_id.clone(),
                 pending_install: false,
+                can_retry_pending: false,
                 can_recover: true,
                 attempt: None,
                 failure_evidence: None,
@@ -153,6 +155,7 @@ impl Record {
                     .clone()
                     .unwrap_or_else(|| bundle_id.clone()),
                 pending_install: job.product.pending.is_some(),
+                can_retry_pending: job.product.pending.as_ref().is_some_and(super::product::Pending::can_retry_discovery),
                 can_recover: job.product.pending.is_some()
                     || job.last_failure.is_some()
                     || !super::product::authorized(job),
@@ -438,6 +441,7 @@ impl Catalog {
                     {
                         view.account_problem = Some(hold.failure);
                         view.can_retry_connectivity = false;
+                        view.can_retry_pending = false;
                         view.account_session = hold.session;
                         view.next_attempt = None;
                         view.can_recover = match &record {

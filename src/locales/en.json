@@ -92,6 +92,8 @@
     "confirm_remove": "Remove setup",
     "details_for": "Details for {{app}}",
     "close_details": "Close details",
+    "retry_locked": "Unlock the enrolled devices, then click Resume to retry this IPA.",
+    "retry_offline": "Reconnect the enrolled devices, then click Resume to retry this IPA.",
     "pending_explanation": "The latest installation has not been fully committed. The profile below is historical; it does not prove which IPA is currently installed. Resume can finish an already validated installation without reinstalling. Otherwise review the outcome before recovery.",
     "recover": "Recover & renew",
     "recover_explanation": "This explicit recovery attempts the currently retained IPA once. It can clear this app’s account stop only after validated success. A pending replacement is not automatically replayed.",

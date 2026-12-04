@@ -14,7 +14,7 @@ type Evidence = { profile_expiry: number | null; last_success: number | null; la
 type Session = { stage: string; cause: string | null; httpStatus: number | null };
 type Setup = {
   id: string; displayName: string; bundleId: string; phoneName: string; phoneId: string; account: string;
-  teamId: string | null; archiveSha256: string; phoneOnly: boolean; paused: boolean; pendingInstall: boolean; maintenanceWindow: MaintenanceWindow | null; watch: Evidence | null;
+  teamId: string | null; archiveSha256: string; phoneOnly: boolean; paused: boolean; pendingInstall: boolean; canRetryPending: boolean; maintenanceWindow: MaintenanceWindow | null; watch: Evidence | null;
   needsConfirmation: boolean; canRecover: boolean; canRetryConnectivity: boolean; iphone: Evidence; nextAttempt: number | null; lastChecked: number | null;
   problem: string | null; accountProblem: string | null; accountSession: Session | null;
   attempt: { stage: string; session: Session | null } | null;
@@ -194,7 +194,7 @@ export function RenewalSetups({ device, account }: { device: DeviceInfo | null; 
             <button disabled={disabled || setup.needsConfirmation || setup.pendingInstall || !!setup.accountProblem || (!setup.phoneOnly && !setup.maintenanceWindow)} onClick={event => { closeMenu(event.currentTarget); void manage(setup, "renew"); }}>{t("apps.renew")}</button>
             {setup.paused || setup.pendingInstall ? <button disabled={disabled || setup.needsConfirmation || !!setup.accountProblem} onClick={event => { closeMenu(event.currentTarget); void manage(setup, "resume"); }}>{t("apps.resume")}</button>
               : <button disabled={busy || host?.exitPending} onClick={event => { closeMenu(event.currentTarget); void act(async () => { await invoke("pause_renewal_setup", { id: setup.id }); setSnapshot(previous => previous ? { ...previous, setups: previous.setups.map(row => row.id === setup.id ? { ...row, paused: true, nextAttempt: null } : row) } : previous); setMessage(t("apps.pause_finished")); }); }}>{t("apps.pause")}</button>}
-            <button disabled={disabled || setup.needsConfirmation || setup.pendingInstall || !!setup.accountProblem || (!setup.phoneOnly && !setup.maintenanceWindow)} onClick={event => { closeMenu(event.currentTarget); void manage(setup, "replace"); }} title={t("apps.replace_hint")}>{t("apps.replace")}</button>
+            <button disabled={disabled || setup.needsConfirmation || (setup.pendingInstall && !setup.canRetryPending) || !!setup.accountProblem || (!setup.phoneOnly && !setup.maintenanceWindow)} onClick={event => { closeMenu(event.currentTarget); void manage(setup, "replace"); }} title={t("apps.replace_hint")}>{t("apps.replace")}</button>
             <button onClick={event => { closeMenu(event.currentTarget); setDetailsId(detailsId === setup.id ? null : setup.id); }}>{t("apps.details")}</button>
             <button className="managed-remove" title={setup.accountProblem && setup.canRecover ? t("apps.recover_before_remove") : undefined} disabled={busy || host?.exitPending || (!!setup.accountProblem && setup.canRecover)} onClick={event => { closeMenu(event.currentTarget); setRemoveId(setup.id); }}>{t("apps.remove")}</button>
           </div></details>
@@ -206,10 +206,10 @@ export function RenewalSetups({ device, account }: { device: DeviceInfo | null; 
         </div>}
         {detailsId === setup.id && <section className="managed-details" aria-label={t("apps.details_for", { app: setup.displayName })}>
           <h4>{t("apps.details_for", { app: setup.displayName })}</h4>
-          {setup.pendingInstall && <p className="managed-error">{t("apps.pending_explanation")}</p>}
-          {(setup.accountProblem || setup.problem) && <p>{safeWaiting(setup) ? t(status(setup) === "waiting" ? "apps.waiting_explanation" : "apps.waiting_paused") : t(`renewal.problem.${setup.accountProblem || setup.problem}`)}</p>}
+          {setup.pendingInstall && <p className="managed-error">{setup.canRetryPending ? t(setup.problem === "DeviceLocked" ? "apps.retry_locked" : "apps.retry_offline") : t("apps.pending_explanation")}</p>}
+          {!setup.canRetryPending && (setup.accountProblem || setup.problem) && <p>{safeWaiting(setup) ? t(status(setup) === "waiting" ? "apps.waiting_explanation" : "apps.waiting_paused") : t(`renewal.problem.${setup.accountProblem || setup.problem}`)}</p>}
           {setup.accountProblem && setup.canRecover && <p>{t("apps.recover_before_remove")}</p>}
-          {setup.canRecover && !safeWaiting(setup) && <><p>{t("apps.recover_explanation")}</p><button disabled={disabled} onClick={() => void manage(setup, "recover")}>{t("apps.recover")}</button></>}
+          {setup.canRecover && !safeWaiting(setup) && !setup.canRetryPending && <><p>{t("apps.recover_explanation")}</p><button disabled={disabled} onClick={() => void manage(setup, "recover")}>{t("apps.recover")}</button></>}
           <dl>
             <dt>{t("apps.last_success")}</dt><dd>{date(setup.iphone.last_success)}</dd>
             <dt>{t("apps.next_check")}</dt><dd>{date(setup.nextAttempt)}</dd>

@@ -122,6 +122,9 @@ pub(crate) async fn execute<S: Services, C: Clock>(
             )?;
             if existing {
                 let job = catalog.job(&id)?;
+                if let Some(reason) = job.product.pending.as_ref().and_then(Pending::failure_message) {
+                    return Err(reason);
+                }
                 return Ok(ResultView {
                     id,
                     reused: true,
@@ -140,7 +143,7 @@ pub(crate) async fn execute<S: Services, C: Clock>(
             if let Some(pending) = &job.product.pending {
                 let mut journal = catalog.into_journal(&id)?;
                 let candidate = &pending.candidate;
-                if candidate.archive != job.archive && !pending.recovery && retryable_discovery(candidate) {
+                if pending.can_retry_discovery() {
                     verify_pending_target(&job, candidate, journal.directory())?;
                     if journal::account_hold(journal.directory(), &candidate.account)?.is_some() {
                         return Err("Account recovery is required before retrying this installation".into());
@@ -167,7 +170,7 @@ pub(crate) async fn execute<S: Services, C: Clock>(
         }
         Action::Replace { id, source } => {
             let job = catalog.job(&id)?;
-            let enable = job.enabled;
+            let enable = job.product.pending.as_ref().map_or(job.enabled, |p| p.enable_after_success);
             (id, job, Some(source), enable, false, false)
         }
         Action::Recover { id } => {
@@ -189,8 +192,10 @@ pub(crate) async fn execute<S: Services, C: Clock>(
     };
     management::require_supported_job(&job)
         .map_err(|_| "Enrollment is missing required device or schedule evidence")?;
-    if job.product.pending.is_some() && !recovery {
-        return Err("An earlier installation needs review. Use Resume to finish validated setup, or Recover & renew from View details.".into());
+    if let Some(pending) = &job.product.pending {
+        if !recovery && !(replacement.is_some() && pending.can_retry_discovery()) {
+            return Err("An earlier installation needs review. Use Resume to finish validated setup, or Recover & renew from View details.".into());
+        }
     }
     if journal::account_hold(&directory.join("renewal"), &job.account)?.is_some()
         && (!recovery || !journal::recovery_matches(&directory.join("renewal"), &job)?)
@@ -223,6 +228,10 @@ pub(crate) async fn execute<S: Services, C: Clock>(
         );
         candidate.launch_confirmed = false;
     }
+    // The root keeps the previous install receipt. A crash before run() starts
+    // must never make that receipt count as a completed candidate install.
+    candidate.iphone = super::DeviceEvidence::unknown();
+    candidate.watch = candidate.watch.map(|_| super::DeviceEvidence::unknown());
     candidate.product.authorization = Some(Authorization {
         consent_at: clock.now(),
         archive_sha256: candidate.archive.sha256.clone(),
@@ -311,11 +320,44 @@ async fn resolve_draft<S: Services, C: Clock>(
     Ok(job)
 }
 
-fn validated(candidate: &Enrollment, now: i64) -> Result<(), String> {
+pub(super) fn foreground_failure(failure: &Failure, paired: bool) -> &'static str {
+    match failure {
+        Failure::Offline if paired => "Could not reach your iPhone or Watch. Keep the iPhone connected by USB and both devices awake.",
+        Failure::Offline => "Could not reach your iPhone. Check its Wi-Fi connection.",
+        Failure::DeviceLocked if paired => "Unlock your iPhone and Watch.",
+        Failure::DeviceLocked => "Unlock your iPhone.",
+        Failure::Installation => "Device installation failed. Review the installed apps before recovery.",
+        Failure::Signing => "Signing failed. Check the saved team and certificate.",
+        Failure::MissingCredentials => "The saved signing credentials are unavailable.",
+        Failure::AccountSessionFailed => "The saved account session failed.",
+        Failure::MfaRequired => "Apple requires account verification.",
+        Failure::RateLimited => "Apple limited the account requests.",
+        Failure::ArchiveMissing => "The retained IPA is missing.",
+        Failure::ArchiveChanged => "The retained IPA changed.",
+        Failure::WrongDevice => "The device does not match this enrollment.",
+        Failure::Interrupted => "The installation was interrupted. Review the installed apps before recovery.",
+        Failure::UnknownExpiry => "The installed profile expiry could not be verified.",
+        Failure::TrustRequired => "Device trust could not be verified.",
+        Failure::CertificateActionRequired => "The saved signing certificate needs attention.",
+        Failure::AccountMismatch => "The signing account or team does not match this enrollment.",
+        Failure::LaunchConfirmationRequired => "Foreground launch confirmation is required.",
+        Failure::WatchNotSupported => "This Watch setup does not support renewal.",
+        Failure::WatchDeveloperMode => "Enable Developer Mode on the paired Watch.",
+    }
+}
+
+fn validated(pending: &Pending, now: i64) -> Result<(), String> {
+    let candidate = &pending.candidate;
+    if let Some(reason) = pending.failure_message() {
+        return Err(reason);
+    }
     management::require_installed(candidate, now)?;
     let ready = candidate.attempt.as_ref().is_some_and(|a| {
         a.manual
             && a.stage == AttemptStage::Complete
+            && candidate.product.authorization.as_ref().is_some_and(|consent| {
+                consent.archive_sha256 == candidate.archive.sha256 && consent.consent_at <= a.started_at
+            })
             && a.session.as_ref().is_some_and(|s| {
                 s.stage == super::session_diagnostic::Stage::Ready
                     && s.cause.is_none()
@@ -328,6 +370,21 @@ fn validated(candidate: &Enrollment, now: i64) -> Result<(), String> {
     }
     Ok(())
 }
+impl Pending {
+    fn failure_message(&self) -> Option<String> {
+        let reason = foreground_failure(self.candidate.last_failure.as_ref()?, self.candidate.watch_id.is_some());
+        Some(if self.can_retry_discovery() {
+            format!("{reason} Then click Resume.")
+        } else {
+            reason.into()
+        })
+    }
+
+    pub(super) fn can_retry_discovery(&self) -> bool {
+        !self.recovery && retryable_discovery(&self.candidate)
+    }
+}
+
 fn retryable_discovery(candidate: &Enrollment) -> bool {
     candidate.phase == Phase::Idle
         && matches!(candidate.last_failure, Some(Failure::Offline | Failure::DeviceLocked))
@@ -375,8 +432,8 @@ fn finish<S: Services, C: Clock>(
         .pending
         .as_ref()
         .ok_or("No installation awaits completion")?;
+    validated(pending, clock.now())?;
     let mut candidate = (*pending.candidate).clone();
-    validated(&candidate, clock.now())?;
     verify_pending_target(&original, &candidate, journal.directory())?;
     if journal::account_hold(journal.directory(), &candidate.account)?.is_some() {
         if !pending.recovery

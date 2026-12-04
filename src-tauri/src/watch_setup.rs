@@ -342,12 +342,14 @@ pub(crate) async fn connect_watch_for_renewal(
         Ok(phone) => phone,
         // Only absence of the exact wired phone permits Network discovery.
         Err(Problem::NetworkDeviceUnavailable) => {
+            tracing::info!("Enrolled USB iPhone unavailable during discovery, checking the network route");
             manual_wifi::connect_saved_phone_pinned(phone_id, &mut Default::default())
                 .await
                 .map_err(Error::Phone)?
         }
         Err(error) => return Err(Error::Phone(error)),
     };
+    tracing::info!(transport = phone.transport.label(), "Authenticated iPhone for paired renewal discovery");
     let watch_id = match expected_watch {
         Some(id) => id.to_owned(),
         None => paired_watch_id(&phone.provider).await.map_err(Error::Registry)?,
@@ -357,7 +359,14 @@ pub(crate) async fn connect_watch_for_renewal(
         .ok_or(Error::MissingTrust)?;
     let status = isideload::sideload::watch_install::check_saved_watch(&phone.provider, &watch_id, &pairing)
         .await
-        .map_err(Error::Receiver)?;
+        .map_err(|error| {
+            use isideload::sideload::watch_install::SavedWatchStage;
+            let stage = error.iter_reports().find_map(|cause| {
+                cause.downcast_current_context::<SavedWatchStage>().map(|stage| stage.code())
+            });
+            tracing::warn!(transport = phone.transport.label(), stage, "Saved Watch discovery failed");
+            Error::Receiver(error)
+        })?;
     Ok(SavedWatchConnection { phone, watch_id, pairing, status })
 }
 

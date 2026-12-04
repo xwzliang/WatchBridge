@@ -394,12 +394,28 @@ async fn explicit_resume_retries_the_same_paired_replacement_after_offline_disco
     let expected = archive::inspect(&source).unwrap();
     let calls = rt.engine.calls.lock().unwrap().len();
     rt.engine.failure = Some(Failure::Offline);
-    assert!(execute(&f.0, &mut rt, &time, Action::Replace { id: id.clone(), source }).await.is_err());
+    let error = execute(&f.0, &mut rt, &time, Action::Replace { id: id.clone(), source }).await.unwrap_err();
+    assert_eq!(error, "Could not reach your iPhone or Watch. Keep the iPhone connected by USB and both devices awake. Then click Resume.");
     let interrupted = f.job(&id);
     assert_eq!(interrupted.archive, original.archive);
     assert_eq!(interrupted.product.pending.as_ref().unwrap().candidate.archive, expected);
     assert_eq!(rt.engine.calls.lock().unwrap().len(), calls);
     assert!(Catalog::acquire(&f.0).unwrap().background_jobs(20 * DAY).unwrap().is_empty());
+
+    // Older journals can carry the previous build's installed outcomes here.
+    let mut legacy = interrupted;
+    let candidate = &mut legacy.product.pending.as_mut().unwrap().candidate;
+    candidate.iphone = original.iphone.clone();
+    candidate.watch = original.watch.clone();
+    Catalog::acquire(&f.0).unwrap().save_job(&id, &legacy).unwrap();
+    rt.engine.failure = Some(Failure::DeviceLocked);
+    let error = execute(&f.0, &mut rt, &time, Action::Resume { id: id.clone() }).await.unwrap_err();
+    assert_eq!(error, "Unlock your iPhone and Watch. Then click Resume.");
+    let locked = f.job(&id);
+    let pending = locked.product.pending.as_ref().unwrap();
+    assert!(!locked.enabled && !authorized(&locked));
+    assert!(pending.candidate.product.authorization.as_ref().unwrap().validated_attempt.is_none());
+    assert_eq!(rt.engine.calls.lock().unwrap().len(), calls);
 
     rt.engine.failure = None;
     assert!(execute(&f.0, &mut rt, &time, Action::Resume { id: id.clone() }).await.unwrap().enabled);
@@ -409,6 +425,58 @@ async fn explicit_resume_retries_the_same_paired_replacement_after_offline_disco
     assert_eq!(replaced.product.maintenance_window, original.product.maintenance_window);
     assert!(replaced.product.pending.is_none() && authorized(&replaced));
     assert_eq!(&rt.engine.calls.lock().unwrap()[calls..], &["auth:app.paired", "install:app.paired", "watch:app.paired"]);
+}
+
+#[tokio::test]
+async fn replace_retries_pending_discovery_and_preserves_enable_intent() {
+    for paused in [false, true] {
+        let f = Fixture::new();
+        let (mut rt, clock) = runtime(&f);
+        let id = execute(&f.0, &mut rt, &clock, install(f.ipa("app.a", 1))).await.unwrap().id;
+        if paused {
+            management::pause_setup(&f.0, &id).unwrap();
+        }
+        let replacement = f.ipa("app.a", 2);
+        let replace = || Action::Replace { id: id.clone(), source: replacement.clone() };
+        rt.engine.failure = Some(Failure::Offline);
+        let error = execute(&f.0, &mut rt, &clock, replace()).await.unwrap_err();
+        assert_eq!(error, "Could not reach your iPhone. Check its Wi-Fi connection. Then click Resume.");
+        let view = Catalog::acquire(&f.0).unwrap().snapshot().unwrap().setups.remove(0);
+        assert!(view.paused && view.can_retry_pending);
+
+        rt.engine.failure = None;
+        assert_eq!(execute(&f.0, &mut rt, &clock, replace()).await.unwrap().enabled, !paused);
+        let job = f.job(&id);
+        assert_eq!(job.archive, archive::inspect(&replacement).unwrap());
+        assert!(job.product.pending.is_none() && authorized(&job));
+        assert_eq!(job.product.authorization.unwrap().validated_attempt, Some(3));
+    }
+}
+
+#[tokio::test]
+async fn resume_rejects_a_legacy_receipt_that_predates_candidate_consent() {
+    let f = Fixture::new();
+    let (mut rt, clock) = runtime(&f);
+    let id = execute(&f.0, &mut rt, &clock, install(f.ipa("app.a", 1))).await.unwrap().id;
+    let original = f.job(&id);
+    clock.0.store(clock.now() + 1, Ordering::SeqCst);
+    rt.engine.failure = Some(Failure::Offline);
+    execute(&f.0, &mut rt, &clock, Action::Replace {
+        id: id.clone(), source: f.ipa("app.a", 2),
+    }).await.unwrap_err();
+
+    // Simulate an older version exiting after saving the candidate and
+    // before its first run replaced the copied attempt and device receipts.
+    let mut job = f.job(&id);
+    let candidate = &mut job.product.pending.as_mut().unwrap().candidate;
+    candidate.last_failure = None;
+    candidate.attempt = original.attempt;
+    candidate.iphone = original.iphone;
+    Catalog::acquire(&f.0).unwrap().save_job(&id, &job).unwrap();
+    execute(&f.0, &mut rt, &clock, Action::Resume { id: id.clone() }).await.unwrap_err();
+    let saved = f.job(&id);
+    assert!(!saved.enabled && !authorized(&saved));
+    assert!(saved.product.pending.unwrap().candidate.product.authorization.unwrap().validated_attempt.is_none());
 }
 
 #[tokio::test]
@@ -757,7 +825,8 @@ async fn locked_product_commands_fail_once_without_auth_or_automatic_candidate_r
             },
             _ => install(source),
         };
-        assert!(execute(&f.0, &mut rt, &time, action).await.is_err());
+        let error = execute(&f.0, &mut rt, &time, action).await.unwrap_err();
+        assert_eq!(error, "Unlock your iPhone. Then click Resume.");
         assert!(
             rt.engine.calls.lock().unwrap().is_empty(),
             "no auth or installation while discovery is locked"
@@ -776,6 +845,11 @@ async fn locked_product_commands_fail_once_without_auth_or_automatic_candidate_r
         let view = catalog.snapshot().unwrap().setups.remove(0);
         assert!(view.pending_install);
         assert!(!view.can_retry_connectivity);
+        assert!(view.can_retry_pending);
+        drop(catalog);
+        rt.engine.failure = None;
+        assert!(execute(&f.0, &mut rt, &time, Action::Resume { id: id.clone() }).await.unwrap().enabled);
+        assert!(authorized(&f.job(&id)));
     }
 }
 

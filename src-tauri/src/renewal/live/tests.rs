@@ -2,6 +2,21 @@ use super::*;
 use crate::renewal::Phase;
 use std::{fs, io::Write};
 
+#[cfg(target_os = "macos")]
+#[test]
+fn paired_discovery_preserves_registry_failures() {
+    use crate::{error::AppError, watch_setup::SavedWatchConnectionError};
+    for (code, failure) in [
+        ("err.watch_locked", Failure::DeviceLocked),
+        ("err.watch_denied_retry", Failure::TrustRequired),
+        ("err.watch_multiple", Failure::WrongDevice),
+        ("err.watch_registry_read", Failure::Offline),
+    ] {
+        let error = SavedWatchConnectionError::Registry(AppError::Misc(code.into()));
+        assert_eq!(saved_watch_failure(error), failure);
+    }
+}
+
 #[test]
 fn portal_rate_limit_survives_certificate_context_without_any_http_request() {
     let response = tauri::http::Response::builder()
