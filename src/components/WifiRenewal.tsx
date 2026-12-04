@@ -7,7 +7,7 @@ import { usePlatform } from "../PlatformContext";
 
 type ConnectionReport = {
   connected: boolean;
-  transport: "appleDaemonNetwork" | "remotePairingRsd" | null;
+  transport: "appleDaemonNetwork" | "directWifiLockdown" | "remotePairingRsd" | null;
   stage: string;
   problem: string | null;
   afcRead: boolean;
@@ -42,7 +42,7 @@ type Report = {
   problem: string | null;
 };
 
-export function WifiRenewal({ device, signedIn }: { device: DeviceInfo | null; signedIn: boolean }) {
+export function WifiRenewal({ device, signedIn, onBusy }: { device: DeviceInfo | null; signedIn: boolean; onBusy: (started: boolean) => void }) {
   const { t } = useTranslation();
   const { platform } = usePlatform();
   const [savedWatch, setSavedWatch] = useState(false);
@@ -71,16 +71,18 @@ export function WifiRenewal({ device, signedIn }: { device: DeviceInfo | null; s
     <div className="action-row">
       <button disabled={busy || !direct} onClick={async () => {
         const current = ++request.current;
+        onBusy(true);
         setBusy(true); setFailed(false); setConnection(null); setReport(null);
         try {
           const connected = await invoke<ConnectionReport>("check_wifi_connection");
           if (request.current === current) setConnection(connected);
         }
         catch { if (request.current === current) setFailed(true); }
-        finally { if (request.current === current) setBusy(false); }
+        finally { onBusy(false); if (request.current === current) setBusy(false); }
       }}>{t("wifi.check")}</button>
       <button disabled={busy || !direct || !signedIn} onClick={async () => {
         const current = ++request.current;
+        onBusy(true);
         setBusy(true); setFailed(false); setConnection(null); setReport(null);
         try {
           const path = await open({ multiple: false, filters: [{ name: "IPA", extensions: ["ipa"] }] });
@@ -88,7 +90,7 @@ export function WifiRenewal({ device, signedIn }: { device: DeviceInfo | null; s
           const result = await invoke<Report>("renew_wifi", { appPath: path, savedWatch });
           if (request.current === current) setReport(result);
         } catch { if (request.current === current) setFailed(true); }
-        finally { if (request.current === current) setBusy(false); }
+        finally { onBusy(false); if (request.current === current) setBusy(false); }
       }}>{t("wifi.renew")}</button>
     </div>
     <div aria-live="polite">

@@ -159,11 +159,11 @@ async fn renew_with_saved_watch(
     let archive = crate::renewal::archive::inspect(&source)
         .map_err(|_| AppError::Misc("Unable to verify the original IPA".into()))?;
     let mut connection = manual_wifi::CheckReport {
-        transport: Some("appleDaemonNetwork"),
         stage: manual_wifi::Stage::WatchTransport,
         ..Default::default()
     };
     let watch = crate::watch_setup::connect_saved_watch(&device.udid, None).await;
+    connection.transport = watch.as_ref().ok().map(|watch| watch.phone.transport.label());
     connection.connected = watch.as_ref().is_ok_and(|watch| watch.status.developer_mode);
     connection.watch_verified = watch.is_ok();
     if !connection.connected {

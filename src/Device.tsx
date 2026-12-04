@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import "./Device.css";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
@@ -21,11 +21,11 @@ export type DeviceInfo = {
 export const Device = ({
   selectedDevice,
   setSelectedDevice,
-  registerRefresh,
+  paused,
 }: {
   selectedDevice: DeviceInfo | null;
   setSelectedDevice: (device: DeviceInfo | null) => void;
-  registerRefresh?: (fn?: () => void) => void;
+  paused: boolean;
 }) => {
   const { t } = useTranslation();
   const { platform } = usePlatform();
@@ -38,6 +38,8 @@ export const Device = ({
   const [repairBusy, setRepairBusy] = useState(false);
   const suppressAutoSelection = useRef(false);
   const repairActive = useRef(false);
+  const manualNetwork = useRef<{ udid: string; usbId: number } | null>(null);
+  const checkedForPairing = useRef<DeviceInfo[]>([]);
   const deviceRefreshGeneration = useRef(0);
   const changeRepairBusy = useCallback((busy: boolean) => {
     repairActive.current = busy;
@@ -46,6 +48,7 @@ export const Device = ({
   }, []);
 
   const listingDevices = useRef<boolean>(false);
+  const activeSelection = useRef<number | null>(null);
   const pairingRequestId = useRef<number>(0);
   const pairingModalTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -65,8 +68,11 @@ export const Device = ({
   }, [clearPairingModalTimer]);
 
   const selectDevice = useCallback(
-    (device: DeviceInfo | null, showPairingProgress = true) => {
+    (device: DeviceInfo | null, showPairingProgress = true, quiet = false) => {
+      if (activeSelection.current !== null) return;
+      deviceRefreshGeneration.current += 1;
       const requestId = ++pairingRequestId.current;
+      activeSelection.current = requestId;
       clearPairingModalTimer();
       setShowPairingModal(false);
       setWaitingToPair(device);
@@ -79,7 +85,7 @@ export const Device = ({
         }, 100);
       }
 
-      invoke("set_selected_device", { device })
+      return invoke("set_selected_device", { device })
         .then(() => {
           if (pairingRequestId.current !== requestId) {
             return;
@@ -95,106 +101,114 @@ export const Device = ({
           }
 
           const message = String((e.message ?? e) ?? "Unknown error");
-          if (message !== "Pairing cancelled") {
+          if (!quiet && message !== "Pairing cancelled") {
             toast.error(err(t("device.failed_select"), e));
           }
           clearPairingModalTimer();
           setShowPairingModal(false);
           setWaitingToPair(null);
+        })
+        .finally(() => {
+          activeSelection.current = null;
         });
     },
-    [clearPairingModalTimer, setSelectedDevice, t],
+    [clearPairingModalTimer, setSelectedDevice, t, err],
   );
 
-  const loadDevices = useCallback(async () => {
-    if (listingDevices.current || repairActive.current) return;
-    const generation = deviceRefreshGeneration.current;
+  // Ignore a scan that straddles an install, a change of discovery settings,
+  // or a selection made elsewhere in the UI.
+  useLayoutEffect(() => {
+    deviceRefreshGeneration.current += 1;
+  }, [paused, settingUpWifi, directWifi, selectedDevice]);
+
+  const loadDevices = (manual: boolean) => {
+    if (listingDevices.current || activeSelection.current !== null || paused || settingUpWifi || repairActive.current) return;
+    if (!manual && document.visibilityState !== "visible") return;
     listingDevices.current = true;
     setLoadingDevices(true);
-    const promise = new Promise<number>(async (resolve, reject) => {
-      try {
-        const results = await invoke<
-          Array<{ Ok: DeviceInfo } | { Err: AppError }>
-        >("list_devices", { discoverDirectWifi: directWifi || undefined });
+    const generation = deviceRefreshGeneration.current;
+    const current = () => generation === deviceRefreshGeneration.current
+      && (manual || document.visibilityState === "visible");
 
-        const devices: DeviceInfo[] = [];
+    const scan = async () => {
+      const results = await invoke<Array<{ Ok: DeviceInfo } | { Err: AppError }>>(
+        "list_devices", { discoverDirectWifi: directWifi || undefined },
+      );
+      const found = results.flatMap(result => "Ok" in result ? [result.Ok] : []);
+      if (!current()) return found.length;
+      const partial = results.some(result => "Err" in result);
+      if (manual) {
         for (const result of results) {
-          if ("Ok" in result) {
-            devices.push(result.Ok);
-          } else if ("Err" in result) {
-            toast.error(err(t("device.unable_load_devices_prefix"), result.Err));
-          }
+          if ("Err" in result) toast.error(err(t("device.unable_load_devices_prefix"), result.Err));
         }
-
-        setDevices(devices);
-        const maySelect = !repairActive.current && generation === deviceRefreshGeneration.current;
-        if (selectedDevice && maySelect) {
-          const exactConnection = devices.find(
-            (d) => d.udid === selectedDevice.udid && d.id === selectedDevice.id,
-          );
-          const stillAvailable =
-            exactConnection ??
-            devices.find((d) => d.udid === selectedDevice.udid);
-          if (!stillAvailable) {
-            selectDevice(null);
-          } else if (
-            stillAvailable.id !== selectedDevice.id ||
-            stillAvailable.connectionType !== selectedDevice.connectionType
-          ) {
-            selectDevice(stillAvailable, false);
-          }
-        }
-        if (maySelect && !selectedDevice && devices.length > 0 && !suppressAutoSelection.current) {
-          const devicesWithPairing = await Promise.all(
-            devices.map(async (device) => {
-              const hasPairing = await invoke<boolean>("has_stored_rppairing", {
-                device,
-              });
-              return hasPairing ? device : null;
-            }),
-          )
-            .catch(() => [])
-            .then((results) =>
-              results.filter((d): d is DeviceInfo => d !== null),
-            );
-          const firstPairedDevice = devicesWithPairing[0];
-          if (firstPairedDevice && !repairActive.current && generation === deviceRefreshGeneration.current) {
-            selectDevice(
-              firstPairedDevice,
-              firstPairedDevice.connectionType !== "Network",
-            );
-          }
-        }
-        resolve(devices.length);
-      } catch (e) {
-        setDevices([]);
-        if (!repairActive.current && generation === deviceRefreshGeneration.current) selectDevice(null);
-        reject(e);
-      } finally {
-        listingDevices.current = false;
-        setLoadingDevices(false);
       }
-    });
-
-    toast.promise(promise, {
-      loading: t("device.loading_devices"),
-      success: (count) => {
-        if (count === 0) {
-          return t("device.no_devices_found");
+      setDevices(found);
+      if (selectedDevice) {
+        const routes = found.filter(device => device.udid === selectedDevice.udid);
+        const usb = routes.find(device => device.connectionType === "USB");
+        checkedForPairing.current = [];
+        if (manualNetwork.current?.udid !== selectedDevice.udid || manualNetwork.current?.usbId !== usb?.id) {
+          manualNetwork.current = null;
         }
-        return count > 1 ? t("device.found_devices") : t("device.found_device");
-      },
-      error: (e) => err(t("device.unable_load_devices_prefix"), e),
-    });
-  }, [directWifi, selectedDevice, selectDevice, t, repairBusy]);
-  useEffect(() => {
-    loadDevices();
-  }, [loadDevices]);
+        const exact = routes.find(device => device.id === selectedDevice.id && device.connectionType === selectedDevice.connectionType);
+        // Prefer a newly attached cable, while honoring a manual Network
+        // selection if both transports were already present.
+        const next = (manualNetwork.current ? exact : usb) ?? exact ?? routes[0];
+        if (next && (next.id !== selectedDevice.id || next.connectionType !== selectedDevice.connectionType
+          || next.networkAddress !== selectedDevice.networkAddress || next.name !== selectedDevice.name
+          || next.version !== selectedDevice.version)) {
+          await selectDevice(next, false, !manual);
+        } else if (!next && !partial) {
+          await selectDevice(null, false, !manual);
+        }
+      } else if (!suppressAutoSelection.current) {
+        // Only check newly available routes during polling. An unpaired
+        // phone should not cause periodic Keychain reads or pairing prompts.
+        const candidates = found.filter(candidate => manual || !checkedForPairing.current.some(previous =>
+          previous.udid === candidate.udid && previous.id === candidate.id && previous.connectionType === candidate.connectionType));
+        const paired = await Promise.all(candidates.map(async device =>
+          await invoke<boolean>("has_stored_rppairing", { device }).catch(() => false) ? device : null));
+        if (!current()) return found.length;
+        checkedForPairing.current = found;
+        const first = paired.find(device => device !== null);
+        if (first) {
+          const preferred = paired.find(device => device?.udid === first.udid && device.connectionType === "USB") ?? first;
+          await selectDevice(preferred, manual && preferred.connectionType !== "Network", !manual);
+        }
+      }
+      return found.length;
+    };
 
+    const request = scan().finally(() => {
+      listingDevices.current = false;
+      setLoadingDevices(false);
+    });
+    if (manual) {
+      toast.promise(request, {
+        loading: t("device.loading_devices"),
+        success: count => count === 0 ? t("device.no_devices_found")
+          : t(count > 1 ? "device.found_devices" : "device.found_device"),
+        error: e => err(t("device.unable_load_devices_prefix"), e),
+      });
+    } else {
+      // Retain the last inventory and selection on a transient IPC failure.
+      void request.catch(() => {});
+    }
+  };
+
+  const refreshVisible = useEffectEvent(() => loadDevices(false));
   useEffect(() => {
-    registerRefresh?.(loadDevices);
-    return () => registerRefresh?.(undefined);
-  }, [registerRefresh, loadDevices]);
+    const refresh = () => refreshVisible();
+    refresh();
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    const timer = window.setInterval(refresh, 5000);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+      window.clearInterval(timer);
+    };
+  }, [directWifi]);
 
   return (
     <>
@@ -241,7 +255,11 @@ export const Device = ({
             <button
               key={`${device.udid}:${device.id}`}
               className={"device-card card" + (isActive ? " active" : "")}
-              onClick={() => selectDevice(device)}
+              onClick={() => {
+                const usb = devices.find(route => route.udid === device.udid && route.connectionType === "USB");
+                manualNetwork.current = device.connectionType === "Network" && usb ? { udid: device.udid, usbId: usb.id } : null;
+                void selectDevice(device);
+              }}
               disabled={waitingToPair !== null || repairBusy}
             >
               <div className="device-meta">
@@ -295,7 +313,7 @@ export const Device = ({
               setDirectWifi(enabled);
             }} /> {t("device.direct_wifi_discovery")}
         </label>}
-        <button disabled={waitingToPair !== null || repairBusy || loadingDevices} onClick={loadDevices}>
+        <button disabled={paused || settingUpWifi || waitingToPair !== null || repairBusy || loadingDevices} onClick={() => loadDevices(true)}>
           {t("common.refresh")}
         </button>
       </div>

@@ -9,7 +9,7 @@ use idevice::{
     lockdown::LockdownClient,
     pairing_file::PairingFile,
     provider::IdeviceProvider,
-    usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdDevice},
+    usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection, UsbmuxdDevice},
 };
 use isideload::sideload::lockdown_tls::start_pinned_lockdown_session;
 use serde::Serialize;
@@ -150,6 +150,8 @@ pub(crate) enum DaemonTransport {
     Network,
     #[cfg(target_os = "macos")]
     Usb,
+    #[cfg(target_os = "macos")]
+    DirectWifi(std::net::IpAddr),
 }
 
 impl DaemonTransport {
@@ -158,6 +160,8 @@ impl DaemonTransport {
             Self::Network => "appleDaemonNetwork",
             #[cfg(target_os = "macos")]
             Self::Usb => "appleDaemonUsb",
+            #[cfg(target_os = "macos")]
+            Self::DirectWifi(_) => "directWifiLockdown",
         }
     }
 
@@ -166,16 +170,53 @@ impl DaemonTransport {
             Self::Network => matches!(connection, Connection::Network(_)),
             #[cfg(target_os = "macos")]
             Self::Usb => matches!(connection, Connection::Usb),
+            #[cfg(target_os = "macos")]
+            Self::DirectWifi(_) => matches!(connection, Connection::Network(_)),
         }
+    }
+
+    async fn open_port(
+        self,
+        mux: UsbmuxdConnection,
+        id: u32,
+        port: u16,
+        label: &str,
+    ) -> Result<Idevice, IdeviceError> {
+        #[cfg(target_os = "macos")]
+        if let Self::DirectWifi(ip) = self {
+            let stream = tokio::time::timeout(
+                Duration::from_secs(10),
+                tokio::net::TcpStream::connect((ip, port)),
+            )
+            .await
+            .map_err(|_| IdeviceError::Timeout)??;
+            return Ok(Idevice::new(Box::new(stream), label));
+        }
+        mux.connect_to_device(id, port, label).await
     }
 }
 
-fn exact_phone(
-    devices: &[UsbmuxdDevice],
+// Short-lived companion services can lose the reply body in the macOS mux
+// relay. Use the selected daemon record's address for pinned Wi-Fi sessions.
+// idevice does not retain IPv6 interface indices, so scoped links keep the relay.
+#[cfg(target_os = "macos")]
+fn saved_transport(transport: DaemonTransport, connection: &Connection) -> DaemonTransport {
+    match (transport, connection) {
+        (DaemonTransport::Network, Connection::Network(ip))
+            if !matches!(ip, std::net::IpAddr::V6(addr) if addr.is_unicast_link_local()) =>
+        {
+            DaemonTransport::DirectWifi(*ip)
+        }
+        _ => transport,
+    }
+}
+
+fn exact_phone<'a>(
+    devices: &'a [UsbmuxdDevice],
     udid: &str,
     id: Option<u32>,
     transport: DaemonTransport,
-) -> Result<u32, IdeviceError> {
+) -> Result<&'a UsbmuxdDevice, IdeviceError> {
     let mut candidates = devices
         .iter()
         .filter(|d| d.udid == udid && transport.matches(&d.connection_type));
@@ -183,7 +224,13 @@ fn exact_phone(
     if candidates.next().is_some() || id.is_some_and(|id| id != candidate.device_id) {
         return Err(IdeviceError::NotFound);
     }
-    Ok(candidate.device_id)
+    #[cfg(target_os = "macos")]
+    if let DaemonTransport::DirectWifi(ip) = transport
+        && candidate.connection_type != Connection::Network(ip)
+    {
+        return Err(IdeviceError::NotFound);
+    }
+    Ok(candidate)
 }
 
 /// Every service socket rechecks the enrolled iPhone's exact daemon handle
@@ -230,8 +277,7 @@ impl IdeviceProvider for DaemonPhone {
             let mut mux = provider.address.connect(0).await?;
             let devices = mux.get_devices().await?;
             exact_phone(&devices, &provider.udid, Some(provider.id), provider.transport)?;
-            mux.connect_to_device(provider.id, port, provider.label())
-                .await
+            provider.transport.open_port(mux, provider.id, port, provider.label()).await
         })
     }
     fn label(&self) -> &str {
@@ -239,6 +285,8 @@ impl IdeviceProvider for DaemonPhone {
             DaemonTransport::Network => "iloader-manual-wifi",
             #[cfg(target_os = "macos")]
             DaemonTransport::Usb => "iloader-managed-usb",
+            #[cfg(target_os = "macos")]
+            DaemonTransport::DirectWifi(_) => "iloader-saved-watch-wifi",
         }
     }
     fn get_pairing_file(
@@ -329,11 +377,19 @@ async fn connect_saved_phone_inner(
     };
     let mut mux = step(report, Stage::NetworkInventory, address.connect(0)).await?;
     let devices = step(report, Stage::NetworkInventory, mux.get_devices()).await?;
-    let id = exact_phone(&devices, phone_id, None, transport).map_err(|error| {
+    let device = exact_phone(&devices, phone_id, None, transport).map_err(|error| {
         let error = problem(error);
         report.problem = Some(error);
         error
     })?;
+    let id = device.device_id;
+    #[cfg(target_os = "macos")]
+    let transport = if pin_device_key {
+        saved_transport(transport, &device.connection_type)
+    } else {
+        transport
+    };
+    report.transport = Some(transport.label());
     let mut pairing = step(report, Stage::PairingRecord, mux.get_pair_record(phone_id))
         .await
         .map_err(|error| {
@@ -667,7 +723,7 @@ mod tests {
             ..network.clone()
         };
         assert_eq!(
-            exact_phone(&[usb.clone(), network.clone()], "selected", Some(8), DaemonTransport::Network).unwrap(),
+            exact_phone(&[usb.clone(), network.clone()], "selected", Some(8), DaemonTransport::Network).unwrap().device_id,
             8
         );
         assert!(exact_phone(&[usb.clone()], "selected", None, DaemonTransport::Network).is_err());
@@ -677,10 +733,63 @@ mod tests {
         #[cfg(target_os = "macos")]
         {
             let usb_id = usb.device_id;
-            assert_eq!(exact_phone(&[usb.clone(), network.clone()], "selected", Some(usb_id), DaemonTransport::Usb).unwrap(), usb_id);
+            assert_eq!(exact_phone(&[usb.clone(), network.clone()], "selected", Some(usb_id), DaemonTransport::Usb).unwrap().device_id, usb_id);
             assert!(exact_phone(&[network], "selected", None, DaemonTransport::Usb).is_err());
             assert!(exact_phone(&[usb.clone(), usb], "selected", None, DaemonTransport::Usb).is_err());
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn saved_wifi_sockets_require_the_original_network_address_and_handle() {
+        let ip = "192.0.2.8".parse().unwrap();
+        let connection = Connection::Network(ip);
+        let route = saved_transport(DaemonTransport::Network, &connection);
+        assert_eq!(route, DaemonTransport::DirectWifi(ip));
+        let mut phone = UsbmuxdDevice {
+            udid: "selected".into(),
+            device_id: 8,
+            connection_type: connection,
+        };
+        let available = |phone: &UsbmuxdDevice| {
+            exact_phone(std::slice::from_ref(phone), "selected", Some(8), route).is_ok()
+        };
+        assert!(available(&phone));
+        phone.device_id = 9;
+        assert!(!available(&phone));
+        phone.device_id = 8;
+        let original = phone.clone();
+        phone.connection_type = Connection::Network("192.0.2.9".parse().unwrap());
+        assert!(exact_phone(&[original, phone.clone()], "selected", Some(8), route).is_err());
+        assert!(!available(&phone));
+        phone.connection_type = Connection::Usb;
+        assert!(!available(&phone));
+        assert_eq!(saved_transport(DaemonTransport::Usb, &Connection::Usb), DaemonTransport::Usb);
+        let scoped = Connection::Network("fe80::1".parse().unwrap());
+        assert_eq!(saved_transport(DaemonTransport::Network, &scoped), DaemonTransport::Network);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn direct_wifi_reads_the_complete_service_reply_without_a_mux_relay() {
+        use tokio::io::AsyncWriteExt;
+        let service = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = service.local_addr().unwrap();
+        let sender = tokio::spawn(async move {
+            let (mut stream, _) = service.accept().await.unwrap();
+            stream.write_u32(5).await.unwrap();
+            stream.write_all(b"reply").await.unwrap();
+            stream.shutdown().await.unwrap();
+        });
+        let (socket, relay) = tokio::io::duplex(64);
+        drop(relay);
+        let mux = UsbmuxdConnection::new(Box::new(socket), 0);
+        let mut client = DaemonTransport::DirectWifi(address.ip())
+            .open_port(mux, 8, address.port(), "test")
+            .await.unwrap();
+        assert_eq!(client.read_raw(4).await.unwrap(), 5u32.to_be_bytes());
+        assert_eq!(client.read_raw(5).await.unwrap(), b"reply");
+        sender.await.unwrap();
     }
 
     #[tokio::test]

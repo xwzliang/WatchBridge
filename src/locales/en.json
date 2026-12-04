@@ -206,6 +206,7 @@
     "checked": "passed",
     "not_checked": "not confirmed",
     "transport": {
+      "directWifiLockdown": "Direct Wi-Fi (Lockdown)",
       "appleDaemonNetwork": "Route: Apple device service over Wi-Fi",
       "remotePairingRsd": "Route: separate RemotePairing/RSD transport"
     },

@@ -336,19 +336,36 @@ pub(crate) async fn connect_watch_for_renewal(
     expected_watch: Option<&str>,
 ) -> Result<SavedWatchConnection, SavedWatchConnectionError> {
     use crate::manual_wifi::{self, Problem};
-    use SavedWatchConnectionError as Error;
-
-    let phone = match manual_wifi::connect_saved_phone_usb(phone_id).await {
-        Ok(phone) => phone,
+    match manual_wifi::connect_saved_phone_usb(phone_id).await {
+        Ok(phone) => check_renewal_watch(phone, phone_id, expected_watch).await,
         // Only absence of the exact wired phone permits Network discovery.
         Err(Problem::NetworkDeviceUnavailable) => {
             tracing::info!("Enrolled USB iPhone unavailable during discovery, checking the network route");
-            manual_wifi::connect_saved_phone_pinned(phone_id, &mut Default::default())
-                .await
-                .map_err(Error::Phone)?
+            connect_wifi_watch_for_renewal(phone_id, expected_watch).await
         }
-        Err(error) => return Err(Error::Phone(error)),
-    };
+        Err(error) => Err(SavedWatchConnectionError::Phone(error)),
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) async fn connect_wifi_watch_for_renewal(
+    phone_id: &str,
+    expected_watch: Option<&str>,
+) -> Result<SavedWatchConnection, SavedWatchConnectionError> {
+    let phone = crate::manual_wifi::connect_saved_phone_pinned(phone_id, &mut Default::default())
+        .await
+        .map_err(SavedWatchConnectionError::Phone)?;
+    check_renewal_watch(phone, phone_id, expected_watch).await
+}
+
+#[cfg(target_os = "macos")]
+async fn check_renewal_watch(
+    phone: crate::manual_wifi::PhoneConnection,
+    phone_id: &str,
+    expected_watch: Option<&str>,
+) -> Result<SavedWatchConnection, SavedWatchConnectionError> {
+    use SavedWatchConnectionError as Error;
+
     tracing::info!(transport = phone.transport.label(), "Authenticated iPhone for paired renewal discovery");
     let watch_id = match expected_watch {
         Some(id) => id.to_owned(),

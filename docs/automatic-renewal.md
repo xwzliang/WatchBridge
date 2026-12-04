@@ -24,8 +24,13 @@ same application data directory as the desktop build.
   "$HOME/Library/Application Support/io.github.xwzliang.watchbridge-local"
 ```
 
-The command uses the macOS device daemon's Network entry and authenticates
-both devices with their saved keys. It shares the desktop install lock.
+The command finds the iPhone through the macOS device daemon's Network entry.
+It opens a direct Wi-Fi Lockdown connection to the advertised address and
+authenticates both devices with their saved keys. This avoids truncated
+CompanionProxy replies observed through the daemon's Network relay. The
+`directWifiLockdown` transport in the JSON identifies this path. Link-local
+IPv6 entries use the daemon relay because their interface scope is unavailable.
+The command shares the desktop install lock.
 It keeps Keychain lookups noninteractive within the command's process. The
 JSON reports verified connectivity, Developer Mode and fixed blocker codes.
 A blocked key lookup returns `keychainUnavailable`. The probe ends after
@@ -95,7 +100,9 @@ identity error stops the attempt. The scheduler checks Watch trust from the
 shared Keychain item without opening a dialog.
 
 Use `--check-paired-renewal <phone-id> <app-data-dir>` to check the scheduler's
-paired route. Append the Watch identifier from the saved enrollment to check
+paired route. To exercise its Wi-Fi path with the cable attached, use
+`--check-paired-renewal --wifi-only <phone-id> <app-data-dir>`.
+Append the Watch identifier from the saved enrollment to check
 the exact pair used for an existing installation. A saved identity skips the
 initial Watch selection lookup. Before forwarding, the connection still checks
 the companion registry, then authenticates the Watch with its saved trust. A

@@ -54,7 +54,10 @@ export default function App() {
   const [appearance, setAppearance] = useState<Theme>(() =>
     localStorage.getItem("watchbridge.appearance") === "light" ? "light" : "dark",
   );
-  const refreshDevices = useRef<(() => void) | null>(null);
+  const [renewalRequests, setRenewalRequests] = useState(0);
+  const onRenewalBusy = useCallback((started: boolean) => {
+    setRenewalRequests(count => count + (started ? 1 : -1));
+  }, []);
   const inFlight = useRef(false);
   const { platform } = usePlatform();
   const { t } = useTranslation();
@@ -75,7 +78,6 @@ export default function App() {
   useEffect(() => { void checkKeyring(); void getVersion().then(setVersion).catch(() => {}); }, [checkKeyring]);
   useEffect(() => { setWatch(null); setSaveWatchTrust(false); setWatchError(""); if (!inFlight.current) { setInstallState("idle"); setInstallError(""); setProgress(null); setInstallReceipt(null); } }, [device?.udid, device?.id, device?.connectionType]);
   useEffect(() => () => { activeInstall.current = null; }, []);
-  const registerRefresh = useCallback((fn?: () => void) => { refreshDevices.current = fn ?? null; }, []);
 
   const prepare = async (action: "check" | "pair" | "repairSavedTrust" | "reveal" | "forgetSavedTrust") => {
     if (!device || inFlight.current) return;
@@ -133,7 +135,7 @@ export default function App() {
       <div className="wb-layout">
         <aside className="wb-sidebar">
           <div className="wb-intro"><span className="wb-eyebrow">{t("wb.eyebrow")}</span><h1><Trans i18nKey="wb.headline" /></h1><p>{t("wb.intro")}</p></div>
-          <fieldset disabled={busy !== null} className="wb-card wb-device"><Device selectedDevice={device} setSelectedDevice={setDevice} registerRefresh={registerRefresh} /></fieldset>
+          <fieldset disabled={busy !== null || renewalRequests > 0} className="wb-card wb-device"><Device selectedDevice={device} setSelectedDevice={setDevice} paused={busy !== null || renewalRequests > 0} /></fieldset>
           <fieldset disabled={busy !== null} className="wb-card"><AppleID loggedInAs={account} setLoggedInAs={setAccount} noKeyringAvailable={noKeyring} /></fieldset>
           <p className="wb-sidebar-note">{t("wb.sidebar_note")}</p>
         </aside>
@@ -193,7 +195,7 @@ export default function App() {
               setAppearance={setAppearance}
             />
             {platform === "mac" && <section className="wb-card wb-step">
-              <RenewalSetups device={device} account={account} />
+              <RenewalSetups device={device} account={account} onBusy={onRenewalBusy} />
             </section>}
           </>}
           <footer className="wb-attribution"><Trans i18nKey="wb.footer" components={{ l1: <button onClick={() => openLink("https://github.com/nab138/iloader")} />, l2: <button onClick={() => openLink("https://github.com/AndreySemjonov/iloader")} />, l3: <button onClick={() => openLink("https://github.com/oacevedo/xtool/tree/feat/experimental-watchos")} /> }} /></footer>

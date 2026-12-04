@@ -26,7 +26,7 @@ use crate::{
     renewal::live::validate_profile,
     watch_setup::{
         Action, SavedWatchConnectionError, WatchSessions, authenticate_saved_watch,
-        connect_saved_watch, connect_watch_for_renewal, prepare_usb_watch,
+        connect_saved_watch, connect_watch_for_renewal, connect_wifi_watch_for_renewal, prepare_usb_watch,
     },
 };
 
@@ -148,7 +148,7 @@ fn watch_blocker(error: AppError) -> Blocker {
 enum Operation {
     CheckWifi,
     CheckUsb,
-    CheckRenewal,
+    CheckRenewal { wifi_only: bool },
     PairUsb,
     RepairUsb,
 }
@@ -186,8 +186,13 @@ async fn run_operation(
     identifier: &str,
     expected_watch: Option<&str>,
 ) -> ResultReport {
-    if matches!(operation, Operation::CheckRenewal) {
-        return match connect_watch_for_renewal(identifier, expected_watch).await {
+    if let Operation::CheckRenewal { wifi_only } = operation {
+        let checked = if wifi_only {
+            connect_wifi_watch_for_renewal(identifier, expected_watch).await
+        } else {
+            connect_watch_for_renewal(identifier, expected_watch).await
+        };
+        return match checked {
             Ok(watch) => ResultReport {
                 transport: Some(watch.phone.transport.label()),
                 ..ResultReport::connected(watch.status.developer_mode)
@@ -197,7 +202,10 @@ async fn run_operation(
     }
     if let Operation::CheckWifi = operation {
         return match connect_saved_watch(identifier, None).await {
-            Ok(watch) => ResultReport::connected(watch.status.developer_mode),
+            Ok(watch) => ResultReport {
+                transport: Some(watch.phone.transport.label()),
+                ..ResultReport::connected(watch.status.developer_mode)
+            },
             Err(error) => ResultReport::failed(error),
         };
     }
@@ -237,7 +245,7 @@ fn device_identifier(value: &OsStr) -> Option<&str> {
 fn check_arguments(operation: Operation, arguments: &[OsString]) -> Option<(&str, &Path, Option<&str>)> {
     match arguments {
         [phone, app_data] => Some((device_identifier(phone)?, Path::new(app_data), None)),
-        [phone, app_data, watch] if matches!(operation, Operation::CheckRenewal) => Some((
+        [phone, app_data, watch] if matches!(operation, Operation::CheckRenewal { .. }) => Some((
             device_identifier(phone)?,
             Path::new(app_data),
             Some(device_identifier(watch)?),
@@ -256,7 +264,7 @@ fn check(operation: Operation, arguments: Vec<OsString>) -> ResultReport {
     let Ok(_lease) = InstallLease::acquire(app_data) else {
         return ResultReport::blocked(Blocker::WatchBridgeBusy);
     };
-    let _keychain = if matches!(operation, Operation::CheckRenewal) {
+    let _keychain = if matches!(operation, Operation::CheckRenewal { .. }) {
         // Renewal disables prompts within the shared item lock.
         None
     } else {
@@ -407,10 +415,13 @@ pub fn run(mut arguments: impl Iterator<Item = OsString>) -> Option<bool> {
         println!("{}", serde_json::to_string(&report).expect("could not encode Watch install status"));
         return Some(report.watch_app_installed == Some(true));
     }
+    let mut arguments = arguments.peekable();
     let operation = match command {
         "--check-saved-watch" => Operation::CheckWifi,
         "--check-saved-watch-usb" => Operation::CheckUsb,
-        "--check-paired-renewal" => Operation::CheckRenewal,
+        "--check-paired-renewal" => Operation::CheckRenewal {
+            wifi_only: arguments.next_if(|arg| arg == "--wifi-only").is_some(),
+        },
         "--pair-watch-usb" => Operation::PairUsb,
         "--repair-watch-usb" => Operation::RepairUsb,
         _ => return None,
@@ -430,14 +441,15 @@ mod tests {
         let watch = "00008201-0000444455556666";
         let mut args = [phone, "/tmp/app data", watch].map(OsString::from);
         let (selected_phone, directory, selected_watch) =
-            check_arguments(Operation::CheckRenewal, &args).unwrap();
+            check_arguments(Operation::CheckRenewal { wifi_only: false }, &args).unwrap();
         assert_eq!((selected_phone, directory, selected_watch), (phone, Path::new("/tmp/app data"), Some(watch)));
-        assert_eq!(check_arguments(Operation::CheckRenewal, &args[..2]).unwrap().2, None);
+        assert_eq!(check_arguments(Operation::CheckRenewal { wifi_only: false }, &args[..2]).unwrap().2, None);
+        assert_eq!(check_arguments(Operation::CheckRenewal { wifi_only: true }, &args).unwrap().2, Some(watch));
         for operation in [Operation::CheckUsb, Operation::CheckWifi, Operation::PairUsb, Operation::RepairUsb] {
             assert!(check_arguments(operation, &args).is_none());
         }
         args[2] = OsString::from("unverified Watch name");
-        assert!(check_arguments(Operation::CheckRenewal, &args).is_none());
+        assert!(check_arguments(Operation::CheckRenewal { wifi_only: false }, &args).is_none());
     }
 
     #[test]

@@ -27,7 +27,7 @@ type DesktopStatus = { preferences: { closeToTray: boolean }; notice: string | n
 type StartupStatus = { available: boolean; enabled: boolean; verified: boolean; canEnable: boolean; canDisable: boolean; notice: string | null };
 type ActionResult = { id: string; reused: boolean; enabled: boolean };
 
-export function RenewalSetups({ device, account }: { device: DeviceInfo | null; account: string | null }) {
+export function RenewalSetups({ device, account, onBusy }: { device: DeviceInfo | null; account: string | null; onBusy: (started: boolean) => void }) {
   const { t } = useTranslation();
   const { platform } = usePlatform();
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -89,11 +89,13 @@ export function RenewalSetups({ device, account }: { device: DeviceInfo | null; 
   const act = async (action: () => Promise<unknown>, control = false) => {
     const setWorking = control ? setControlBusy : setBusy;
     actionsInProgress.current += 1;
+    onBusy(true);
     setWorking(true); setError(null); setMessage(null);
     try { await action(); }
     catch (value) { if (mounted.current) setError(failure(value)); }
     finally {
       actionsInProgress.current -= 1;
+      onBusy(false);
       if (mounted.current) { await refresh(); setWorking(false); }
     }
   };
@@ -259,7 +261,7 @@ export function RenewalSetups({ device, account }: { device: DeviceInfo | null; 
       {startup?.notice && <p role="status">{startup.notice}</p>}
       {host?.notice && <p>{host.notice}</p>}{desktop?.notice && <p>{desktop.notice}</p>}
       <button onClick={() => setTroubleshooting(!troubleshooting)}>{t("apps.troubleshooting")}</button>
-      {troubleshooting && <WifiRenewal key={`${device?.udid}:${device?.connectionType}`} device={device} signedIn={!!account} />}
+      {troubleshooting && <WifiRenewal key={`${device?.udid}:${device?.connectionType}`} device={device} signedIn={!!account} onBusy={onBusy} />}
     </details>
   </div>;
 }
