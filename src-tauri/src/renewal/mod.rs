@@ -449,4 +449,4 @@ pub async fn run<B: Backend, J: Journal, C: Clock>(
 mod tests;
 
 #[cfg(target_os = "macos")]
-mod target_process;
+pub(crate) mod target_process;

@@ -25,7 +25,11 @@ mod wifi_pairing;
 mod wifi_rsd;
 mod watch_setup;
 #[cfg(target_os = "macos")]
+mod ipa_cli;
+#[cfg(target_os = "macos")]
 mod watch_check_cli;
+#[cfg(target_os = "macos")]
+pub use ipa_cli::run as run_ipa_cli;
 #[cfg(target_os = "macos")]
 pub use watch_check_cli::run as check_saved_watch_cli;
 

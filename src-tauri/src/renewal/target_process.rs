@@ -37,7 +37,7 @@ fn info(device: &str, query: &str, extra: &[&str], path: &Path) -> Option<Value>
 
 /// Best effort for a user-initiated replacement. Older devices without
 /// CoreDevice support still receive the normal installation request.
-pub(super) fn close_running(device: &str, app: &isideload::sideload::bundle::Bundle) {
+pub(crate) fn close_running(device: &str, app: &isideload::sideload::bundle::Bundle) {
     let (Some(identifier), Some(executable)) = (app.bundle_identifier(),
         app.app_info.get("CFBundleExecutable").and_then(plist::Value::as_string)) else { return };
     let Ok(directory) = tempfile::tempdir() else { return };
