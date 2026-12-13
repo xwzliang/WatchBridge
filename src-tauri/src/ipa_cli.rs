@@ -73,6 +73,7 @@ struct InstallArgs {
     device_name: Option<String>,
     device_class: Option<String>,
     watch_udid: Option<String>,
+    include_watch: bool,
     transport: TransportPreference,
     account: Option<String>,
     team_id: Option<String>,
@@ -278,6 +279,7 @@ fn parse_install_args(args: &[OsString]) -> Result<InstallArgs, String> {
     let mut device_name = None;
     let mut device_class = None;
     let mut watch_udid = None;
+    let mut include_watch = false;
     let mut transport = TransportPreference::Auto;
     let mut account = None;
     let mut team_id = None;
@@ -299,7 +301,11 @@ fn parse_install_args(args: &[OsString]) -> Result<InstallArgs, String> {
             "--device" | "--udid" => device_udid = Some(next_flag_value(args, &mut i, flag)?),
             "--device-name" => device_name = Some(next_flag_value(args, &mut i, flag)?),
             "--device-class" => device_class = Some(next_flag_value(args, &mut i, flag)?),
-            "--watch" | "--watch-udid" => watch_udid = Some(next_flag_value(args, &mut i, flag)?),
+            "--watch" | "--watch-udid" => {
+                watch_udid = Some(next_flag_value(args, &mut i, flag)?);
+                include_watch = true;
+            }
+            "--include-watch" | "--include_watch" => include_watch = true,
             "--transport" => {
                 let raw = next_flag_value(args, &mut i, flag)?;
                 transport = parse_transport(&raw)?;
@@ -333,6 +339,7 @@ fn parse_install_args(args: &[OsString]) -> Result<InstallArgs, String> {
         device_name,
         device_class,
         watch_udid,
+        include_watch,
         transport,
         account,
         team_id,
@@ -615,7 +622,7 @@ struct TempIpa {
 }
 
 impl TempIpa {
-    fn copy_from(source: &Path) -> Result<Self, String> {
+    fn copy_from(source: &Path, strip_watch: bool) -> Result<Self, String> {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|e| e.to_string())?
@@ -629,15 +636,37 @@ impl TempIpa {
         let extracted = std::env::temp_dir().join(format!("{name}.ipa_extracted"));
         std::fs::create_dir(&directory).map_err(|e| e.to_string())?;
         let ipa = directory.join(format!("{name}.ipa"));
-        std::fs::copy(source, &ipa).map_err(|e| {
+        let res = if strip_watch {
+            Self::copy_without_watch(source, &ipa)
+        } else {
+            std::fs::copy(source, &ipa).map(|_| ()).map_err(|e| e.to_string())
+        };
+        if let Err(err) = res {
             let _ = std::fs::remove_dir_all(&directory);
-            e.to_string()
-        })?;
+            return Err(err);
+        }
         Ok(Self {
             directory,
             ipa,
             extracted,
         })
+    }
+
+    fn copy_without_watch(source: &Path, destination: &Path) -> Result<(), String> {
+        let input = std::fs::File::open(source).map_err(|e| e.to_string())?;
+        let mut reader = zip::ZipArchive::new(input).map_err(|e| e.to_string())?;
+        let output = std::fs::File::create(destination).map_err(|e| e.to_string())?;
+        let mut writer = zip::ZipWriter::new(output);
+        for index in 0..reader.len() {
+            let entry = reader.by_index_raw(index).map_err(|e| e.to_string())?;
+            let name = entry.name().map_err(|e| e.to_string())?;
+            if name.split('/').any(|part| part == "Watch") {
+                continue;
+            }
+            writer.raw_copy_file(entry).map_err(|e| e.to_string())?;
+        }
+        writer.finish().map_err(|e| e.to_string())?;
+        Ok(())
     }
 }
 
@@ -735,7 +764,7 @@ async fn run_install(args: InstallArgs) -> InstallReport {
         );
     }
 
-    let archive_id = match archive::inspect(&args.ipa_path) {
+    let raw_archive_id = match archive::inspect(&args.ipa_path) {
         Ok(id) => id,
         Err(_) => {
             return InstallReport::blocked(
@@ -744,7 +773,9 @@ async fn run_install(args: InstallArgs) -> InstallReport {
             );
         }
     };
-    let original_bundle_id = archive_id
+    let install_watch = args.include_watch && raw_archive_id.has_watch;
+    let strip_watch = !args.include_watch && raw_archive_id.has_watch;
+    let original_bundle_id = raw_archive_id
         .bundles
         .iter()
         .find(|(path, _)| path.split('/').count() == 3)
@@ -779,7 +810,7 @@ async fn run_install(args: InstallArgs) -> InstallReport {
     let effective_device_class = args
         .device_class
         .as_deref()
-        .or(archive_id.has_watch.then_some("iPhone"));
+        .or(install_watch.then_some("iPhone"));
 
     let devices = match discover_devices(args.transport, effective_device_class).await {
         Ok(devices) => devices,
@@ -819,14 +850,14 @@ async fn run_install(args: InstallArgs) -> InstallReport {
         signed_bundle_id: None,
         profile_expiry: None,
         watch_udid: None,
-        watch_installed: archive_id.has_watch.then_some(false),
+        watch_installed: install_watch.then_some(false),
         watch_bundle_id: None,
         watch_profile_expiry: None,
         connection_problem: None,
         candidates: None,
     };
 
-    let (phone, paired_watch) = if archive_id.has_watch {
+    let (phone, paired_watch) = if install_watch {
         let paired = match connect_paired_watch(&target, args.transport, args.watch_udid.as_deref()).await {
             Ok(paired) => paired,
             Err(err) => {
@@ -992,13 +1023,25 @@ async fn run_install(args: InstallArgs) -> InstallReport {
         }
     }
 
-    let prepared = match TempIpa::copy_from(&args.ipa_path) {
+    let prepared = match TempIpa::copy_from(&args.ipa_path, strip_watch) {
         Ok(prepared) => prepared,
         Err(err) => {
             report.blocker = Some(Blocker::IpaUnavailable);
             report.detail = Some(format!("Failed to stage temporary IPA copy: {err}"));
             return report;
         }
+    };
+    let archive_id = if strip_watch {
+        match archive::inspect(&prepared.ipa) {
+            Ok(id) => id,
+            Err(_) => {
+                report.blocker = Some(Blocker::IpaInvalid);
+                report.detail = Some("Staged iOS-only IPA is invalid.".into());
+                return report;
+            }
+        }
+    } else {
+        raw_archive_id
     };
 
     let sign_res = tokio::time::timeout(
@@ -1288,12 +1331,13 @@ mod tests {
         assert_eq!(parsed.device_class.as_deref(), Some("iPad"));
         assert_eq!(parsed.device_name.as_deref(), Some("Broliang's iPad Mini"));
         assert_eq!(parsed.watch_udid, None);
+        assert!(!parsed.include_watch);
         assert_eq!(parsed.transport, TransportPreference::Wifi);
         assert!(!parsed.close_running);
     }
 
     #[test]
-    fn parses_watch_udid_option() {
+    fn parses_watch_udid_and_include_watch_options() {
         let raw = [
             "/tmp/sleepwatch.ipa",
             "--device-class",
@@ -1307,8 +1351,14 @@ mod tests {
         let parsed = parse_install_args(&raw).unwrap();
         assert_eq!(parsed.device_class.as_deref(), Some("iPhone"));
         assert_eq!(parsed.watch_udid.as_deref(), Some("00008301-0000111122223333"));
+        assert!(parsed.include_watch);
         assert_eq!(parsed.transport, TransportPreference::Usb);
         assert!(parsed.close_running);
+
+        let with_flag = ["/tmp/sleepwatch.ipa", "--include-watch"].map(OsString::from);
+        let parsed_flag = parse_install_args(&with_flag).unwrap();
+        assert!(parsed_flag.include_watch);
+        assert_eq!(parsed_flag.watch_udid, None);
     }
 
     #[test]
