@@ -42,6 +42,7 @@ use crate::{
     renewal::{archive, live::validate_signed_bundle, target_process},
     renewal_report::RenewalReport,
     secure_storage::{KEYRING_SERVICE, configure_vault, existing_signing_storage},
+    watch_setup::{self, SavedWatchConnection, SavedWatchConnectionError},
 };
 
 const APP_IDENTIFIER: &str = "io.github.xwzliang.watchbridge-local";
@@ -71,6 +72,7 @@ struct InstallArgs {
     device_udid: Option<String>,
     device_name: Option<String>,
     device_class: Option<String>,
+    watch_udid: Option<String>,
     transport: TransportPreference,
     account: Option<String>,
     team_id: Option<String>,
@@ -112,7 +114,6 @@ enum Blocker {
     AppDataUnavailable,
     IpaUnavailable,
     IpaInvalid,
-    WatchCompanionNotSupported,
     WatchBridgeBusy,
     KeychainUnavailable,
     SavedAccountMissing,
@@ -127,8 +128,12 @@ enum Blocker {
     MultipleDevicesMatched,
     DeviceConnectionFailed,
     DeviceRegistrationFailed,
+    WatchConnectionFailed,
+    WatchDeveloperModeDisabled,
+    WatchRegistrationFailed,
     SigningFailed,
     InstallFailed,
+    WatchInstallFailed,
 }
 
 #[derive(Debug, Serialize)]
@@ -155,6 +160,14 @@ struct InstallReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     profile_expiry: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    watch_udid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    watch_installed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    watch_bundle_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    watch_profile_expiry: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     connection_problem: Option<Problem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     candidates: Option<Vec<DiscoveredDevice>>,
@@ -174,6 +187,10 @@ impl InstallReport {
             bundle_id: None,
             signed_bundle_id: None,
             profile_expiry: None,
+            watch_udid: None,
+            watch_installed: None,
+            watch_bundle_id: None,
+            watch_profile_expiry: None,
             connection_problem: None,
             candidates: None,
         }
@@ -260,6 +277,7 @@ fn parse_install_args(args: &[OsString]) -> Result<InstallArgs, String> {
     let mut device_udid = None;
     let mut device_name = None;
     let mut device_class = None;
+    let mut watch_udid = None;
     let mut transport = TransportPreference::Auto;
     let mut account = None;
     let mut team_id = None;
@@ -281,6 +299,7 @@ fn parse_install_args(args: &[OsString]) -> Result<InstallArgs, String> {
             "--device" | "--udid" => device_udid = Some(next_flag_value(args, &mut i, flag)?),
             "--device-name" => device_name = Some(next_flag_value(args, &mut i, flag)?),
             "--device-class" => device_class = Some(next_flag_value(args, &mut i, flag)?),
+            "--watch" | "--watch-udid" => watch_udid = Some(next_flag_value(args, &mut i, flag)?),
             "--transport" => {
                 let raw = next_flag_value(args, &mut i, flag)?;
                 transport = parse_transport(&raw)?;
@@ -313,6 +332,7 @@ fn parse_install_args(args: &[OsString]) -> Result<InstallArgs, String> {
         device_udid,
         device_name,
         device_class,
+        watch_udid,
         transport,
         account,
         team_id,
@@ -643,6 +663,64 @@ async fn connect_selected_device(
     }
 }
 
+async fn connect_paired_watch(
+    target: &DiscoveredDevice,
+    transport: TransportPreference,
+    expected_watch: Option<&str>,
+) -> Result<SavedWatchConnection, SavedWatchConnectionError> {
+    match transport {
+        TransportPreference::Usb => {
+            let phone = manual_wifi::connect_saved_phone_usb(&target.udid)
+                .await
+                .map_err(SavedWatchConnectionError::Phone)?;
+            let (watch_id, pairing, status) =
+                watch_setup::authenticate_saved_watch(&phone.provider, &target.udid, expected_watch).await?;
+            Ok(SavedWatchConnection {
+                phone,
+                watch_id,
+                pairing,
+                status,
+            })
+        }
+        TransportPreference::Wifi => {
+            watch_setup::connect_wifi_watch_for_renewal(&target.udid, expected_watch).await
+        }
+        TransportPreference::Auto => {
+            watch_setup::connect_watch_for_renewal(&target.udid, expected_watch).await
+        }
+    }
+}
+
+fn describe_watch_connection_error(err: &SavedWatchConnectionError) -> (Blocker, Option<Problem>, String) {
+    match err {
+        SavedWatchConnectionError::Phone(problem) => (
+            Blocker::DeviceConnectionFailed,
+            Some(*problem),
+            format!("Failed to connect to paired iPhone for Watch install: {problem:?}"),
+        ),
+        SavedWatchConnectionError::MissingTrust => (
+            Blocker::WatchConnectionFailed,
+            None,
+            "Saved Watch trust is missing. Pair the Watch once in WatchBridge over USB with Keychain saving enabled.".into(),
+        ),
+        SavedWatchConnectionError::Keychain(_) => (
+            Blocker::KeychainUnavailable,
+            None,
+            "Unable to read saved Watch trust from macOS Keychain.".into(),
+        ),
+        SavedWatchConnectionError::Registry(app_err) => (
+            Blocker::WatchConnectionFailed,
+            None,
+            format!("Unable to resolve paired Apple Watch from iPhone companion registry: {app_err}"),
+        ),
+        SavedWatchConnectionError::Receiver(report) => (
+            Blocker::WatchConnectionFailed,
+            None,
+            format!("Unable to authenticate paired Apple Watch: {report}"),
+        ),
+    }
+}
+
 async fn run_install(args: InstallArgs) -> InstallReport {
     if !args.app_data.is_dir() {
         return InstallReport::blocked(
@@ -666,12 +744,6 @@ async fn run_install(args: InstallArgs) -> InstallReport {
             );
         }
     };
-    if archive_id.has_watch {
-        return InstallReport::blocked(
-            Blocker::WatchCompanionNotSupported,
-            "This CLI installs iOS/iPadOS IPAs without Watch companion apps. Use the WatchBridge desktop app for Watch companion IPAs.",
-        );
-    }
     let original_bundle_id = archive_id
         .bundles
         .iter()
@@ -704,7 +776,12 @@ async fn run_install(args: InstallArgs) -> InstallReport {
     };
     configure_vault(&args.app_data, false);
 
-    let devices = match discover_devices(args.transport, args.device_class.as_deref()).await {
+    let effective_device_class = args
+        .device_class
+        .as_deref()
+        .or(archive_id.has_watch.then_some("iPhone"));
+
+    let devices = match discover_devices(args.transport, effective_device_class).await {
         Ok(devices) => devices,
         Err(blocker) => {
             return InstallReport::blocked(
@@ -718,7 +795,7 @@ async fn run_install(args: InstallArgs) -> InstallReport {
         &devices,
         args.device_udid.as_deref(),
         args.device_name.as_deref(),
-        args.device_class.as_deref(),
+        effective_device_class,
         args.transport,
     ) {
         Ok(target) => target,
@@ -741,20 +818,53 @@ async fn run_install(args: InstallArgs) -> InstallReport {
         bundle_id: original_bundle_id,
         signed_bundle_id: None,
         profile_expiry: None,
+        watch_udid: None,
+        watch_installed: archive_id.has_watch.then_some(false),
+        watch_bundle_id: None,
+        watch_profile_expiry: None,
         connection_problem: None,
         candidates: None,
     };
 
-    let (phone, transport_label) = match connect_selected_device(&target).await {
-        Ok(connected) => connected,
-        Err(problem) => {
-            report.blocker = Some(Blocker::DeviceConnectionFailed);
-            report.connection_problem = Some(problem);
-            report.detail = Some(format!("Failed to connect to target device: {problem:?}"));
+    let (phone, paired_watch) = if archive_id.has_watch {
+        let paired = match connect_paired_watch(&target, args.transport, args.watch_udid.as_deref()).await {
+            Ok(paired) => paired,
+            Err(err) => {
+                let (blocker, problem, detail) = describe_watch_connection_error(&err);
+                report.blocker = Some(blocker);
+                report.connection_problem = problem;
+                report.detail = Some(detail);
+                return report;
+            }
+        };
+        report.transport = Some(paired.phone.transport.label().to_owned());
+        report.watch_udid = Some(paired.watch_id.clone());
+        if !paired.status.developer_mode {
+            report.blocker = Some(Blocker::WatchDeveloperModeDisabled);
+            report.detail = Some(
+                "Apple Watch Developer Mode is disabled. Enable Developer Mode on the Watch and try again.".into(),
+            );
             return report;
         }
+        (None, Some(paired))
+    } else {
+        let (phone, transport_label) = match connect_selected_device(&target).await {
+            Ok(connected) => connected,
+            Err(problem) => {
+                report.blocker = Some(Blocker::DeviceConnectionFailed);
+                report.connection_problem = Some(problem);
+                report.detail = Some(format!("Failed to connect to target device: {problem:?}"));
+                return report;
+            }
+        };
+        report.transport = Some(transport_label.to_owned());
+        (Some(phone), None)
     };
-    report.transport = Some(transport_label.to_owned());
+    let phone_ref: &PhoneConnection = match (&phone, &paired_watch) {
+        (Some(p), None) => p,
+        (None, Some(w)) => &w.phone,
+        _ => unreachable!(),
+    };
 
     let password = match keyring::Entry::new(KEYRING_SERVICE, &account)
         .and_then(|entry| entry.get_password())
@@ -865,6 +975,23 @@ async fn run_install(args: InstallArgs) -> InstallReport {
         return report;
     }
 
+    if let Some(watch) = paired_watch.as_ref() {
+        if let Err(err) = signer
+            .get_dev_session()
+            .ensure_device_registered(
+                &team,
+                &watch.status.name,
+                &watch.watch_id,
+                Some(DeveloperDeviceType::Watchos),
+            )
+            .await
+        {
+            report.blocker = Some(Blocker::WatchRegistrationFailed);
+            report.detail = Some(format!("Failed to register paired Apple Watch on Apple Developer team: {err}"));
+            return report;
+        }
+    }
+
     let prepared = match TempIpa::copy_from(&args.ipa_path) {
         Ok(prepared) => prepared,
         Err(err) => {
@@ -910,15 +1037,24 @@ async fn run_install(args: InstallArgs) -> InstallReport {
         }
     };
 
-    let install_outcome: Result<(Option<String>, Option<i64>), (Blocker, String)> = async {
+    struct InstallSummary {
+        signed_id: Option<String>,
+        iphone_expiry: Option<i64>,
+        watch_bundle_id: Option<String>,
+        watch_expiry: Option<i64>,
+        watch_installed: Option<bool>,
+    }
+
+    let install_outcome: Result<InstallSummary, (Blocker, String)> = async {
         let bundle = Bundle::new(signed_path.clone())
             .map_err(|e| (Blocker::SigningFailed, format!("Signed bundle could not be loaded: {e}")))?;
+        let watch_id = paired_watch.as_ref().map(|w| w.watch_id.as_str());
         validate_signed_bundle(
             &bundle,
             &archive_id,
             &team.team_id,
             &target.udid,
-            None,
+            watch_id,
             chrono::Utc::now().timestamp(),
         )
         .map_err(|e| {
@@ -927,26 +1063,84 @@ async fn run_install(args: InstallArgs) -> InstallReport {
                 format!("Signed provisioning profile validation failed: {e:?}"),
             )
         })?;
+        if bundle.watch_apps().is_empty() == archive_id.has_watch {
+            return Err((
+                Blocker::SigningFailed,
+                "Signed bundle Watch companion presence does not match the input IPA.".into(),
+            ));
+        }
         let signed_id = bundle.bundle_identifier().map(str::to_owned);
+        let watch_bundle_id = bundle
+            .watch_apps()
+            .first()
+            .and_then(|app| app.bundle_identifier())
+            .map(str::to_owned);
         let mut renewal_report = RenewalReport::default();
         renewal_report.record_profiles(&bundle);
+
+        if let Some(watch) = paired_watch.as_ref() {
+            let checked = isideload::sideload::watch_install::check_saved_watch(
+                &watch.phone.provider,
+                &watch.watch_id,
+                &watch.pairing,
+            )
+            .await
+            .map_err(|e| (Blocker::WatchConnectionFailed, format!("Paired Apple Watch check failed before install: {e}")))?;
+            if !checked.developer_mode {
+                return Err((
+                    Blocker::WatchDeveloperModeDisabled,
+                    "Apple Watch Developer Mode is disabled.".into(),
+                ));
+            }
+        }
+
         if args.close_running {
             target_process::close_running(&target.udid, &bundle);
         }
-        manual_install::install(&phone.provider, &signed_path)
+        manual_install::install(&phone_ref.provider, &signed_path)
             .await
             .map_err(|e| (Blocker::InstallFailed, e.to_string()))?;
-        Ok((signed_id, renewal_report.iphone_profile_expiry))
+
+        let watch_installed = if let Some(watch) = paired_watch.as_ref() {
+            if args.close_running {
+                for app in bundle.watch_apps() {
+                    target_process::close_running(&watch.watch_id, app);
+                }
+            }
+            isideload::sideload::watch_install::install_saved_watch_apps(
+                &watch.phone.provider,
+                &watch.watch_id,
+                &watch.pairing,
+                bundle.watch_apps(),
+                &|_| {},
+            )
+            .await
+            .map_err(|e| (Blocker::WatchInstallFailed, format!("Failed to install Watch companion app: {e}")))?;
+            Some(true)
+        } else {
+            None
+        };
+
+        Ok(InstallSummary {
+            signed_id,
+            iphone_expiry: renewal_report.iphone_profile_expiry,
+            watch_bundle_id,
+            watch_expiry: renewal_report.watch_profile_expiry,
+            watch_installed,
+        })
     }
     .await;
 
     let _ = tokio::fs::remove_dir_all(&signed_path).await;
 
     match install_outcome {
-        Ok((signed_id, expiry)) => {
+        Ok(summary) => {
             report.installed = true;
-            report.signed_bundle_id = signed_id;
-            report.profile_expiry = expiry;
+            report.signed_bundle_id = summary.signed_id;
+            report.profile_expiry = summary.iphone_expiry;
+            report.watch_bundle_id = summary.watch_bundle_id;
+            report.watch_profile_expiry = summary.watch_expiry;
+            report.watch_installed = summary.watch_installed;
             report
         }
         Err((blocker, detail)) => {
@@ -1093,8 +1287,28 @@ mod tests {
         assert_eq!(parsed.app_data, PathBuf::from("/tmp/wb-data"));
         assert_eq!(parsed.device_class.as_deref(), Some("iPad"));
         assert_eq!(parsed.device_name.as_deref(), Some("Broliang's iPad Mini"));
+        assert_eq!(parsed.watch_udid, None);
         assert_eq!(parsed.transport, TransportPreference::Wifi);
         assert!(!parsed.close_running);
+    }
+
+    #[test]
+    fn parses_watch_udid_option() {
+        let raw = [
+            "/tmp/sleepwatch.ipa",
+            "--device-class",
+            "iPhone",
+            "--watch",
+            "00008301-0000111122223333",
+            "--transport",
+            "usb",
+        ]
+        .map(OsString::from);
+        let parsed = parse_install_args(&raw).unwrap();
+        assert_eq!(parsed.device_class.as_deref(), Some("iPhone"));
+        assert_eq!(parsed.watch_udid.as_deref(), Some("00008301-0000111122223333"));
+        assert_eq!(parsed.transport, TransportPreference::Usb);
+        assert!(parsed.close_running);
     }
 
     #[test]
