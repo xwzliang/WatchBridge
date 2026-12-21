@@ -94,6 +94,8 @@ struct DiscoveredDevice {
     connection_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     network_address: Option<String>,
+    #[serde(skip)]
+    core_device: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -434,6 +436,7 @@ async fn inspect_usbmuxd_device(
         version,
         connection_type,
         network_address,
+        core_device: None,
     })
 }
 
@@ -476,6 +479,25 @@ async fn discover_devices(
             }
         }
         results.push(info);
+    }
+
+    if transport != TransportPreference::Usb
+        && device_class.is_none_or(|class| class.eq_ignore_ascii_case("iPad"))
+    {
+        let known = results.iter().filter(|d| d.connection_type == "Network")
+            .map(|d| d.udid.clone()).collect();
+        for tablet in crate::device::coredevice::missing(known).await {
+            results.push(DiscoveredDevice {
+                udid: tablet.info.udid,
+                name: tablet.info.name,
+                device_class: Some("iPad".into()),
+                product_type: tablet.product,
+                version: Some(tablet.info.version),
+                connection_type: tablet.info.connection_type,
+                network_address: None,
+                core_device: Some(tablet.identifier),
+            });
+        }
     }
 
     results.sort_by(|a, b| {
@@ -920,6 +942,9 @@ async fn run_install(args: InstallArgs) -> InstallReport {
             return report;
         }
         (None, Some(paired))
+    } else if target.core_device.is_some() {
+        report.transport = Some("coreDeviceNetwork".into());
+        (None, None)
     } else {
         let (phone, transport_label) = match connect_selected_device(&target).await {
             Ok(connected) => connected,
@@ -933,12 +958,6 @@ async fn run_install(args: InstallArgs) -> InstallReport {
         report.transport = Some(transport_label.to_owned());
         (Some(phone), None)
     };
-    let phone_ref: &PhoneConnection = match (&phone, &paired_watch) {
-        (Some(p), None) => p,
-        (None, Some(w)) => &w.phone,
-        _ => unreachable!(),
-    };
-
     let password = match keyring::Entry::new(KEYRING_SERVICE, &account)
         .and_then(|entry| entry.get_password())
     {
@@ -1169,9 +1188,16 @@ async fn run_install(args: InstallArgs) -> InstallReport {
         if args.close_running {
             target_process::close_running(&target.udid, &bundle);
         }
-        manual_install::install(&phone_ref.provider, &signed_path)
-            .await
-            .map_err(|e| (Blocker::InstallFailed, e.to_string()))?;
+        if let Some(phone) = phone.as_ref().or_else(|| paired_watch.as_ref().map(|w| &w.phone)) {
+            manual_install::install(&phone.provider, &signed_path)
+                .await
+                .map_err(|e| (Blocker::InstallFailed, e.to_string()))?;
+        } else if let Some(identifier) = target.core_device.as_deref() {
+            crate::device::coredevice::install(identifier, &target.udid, &signed_path)
+                .map_err(|e| (Blocker::InstallFailed, e.to_owned()))?;
+        } else {
+            return Err((Blocker::DeviceConnectionFailed, "Missing device connection.".into()));
+        }
 
         let watch_installed = if let Some(watch) = paired_watch.as_ref() {
             if args.close_running {
@@ -1336,6 +1362,7 @@ mod tests {
             version: Some("18.0".into()),
             connection_type: conn.into(),
             network_address: (conn == "Network").then(|| "192.168.1.50".into()),
+            core_device: None,
         }
     }
 

@@ -191,6 +191,8 @@
     "instructions": "Disconnect USB, keep your trusted iPhone and Watch nearby, and refresh the device list. Choose the same original IPA used for the installed app. This action signs and installs it again. Nothing runs automatically.",
     "select_direct": "Select the phone's Wi-Fi entry. If it is missing, check the local network and existing pairing setup.",
     "check": "Check iPhone Wi-Fi services",
+    "check_ipad": "Check iPad Wi-Fi connection",
+    "core_device_connected": "Connected to the paired iPad over Wi-Fi. CoreDevice verified its identity and responded to a read-only app lookup.",
     "renew": "Choose IPA and renew now",
     "working": "Working… Keep this window open.",
     "unknown": "Unknown",
@@ -207,6 +209,7 @@
     "not_checked": "not confirmed",
     "transport": {
       "directWifiLockdown": "Direct Wi-Fi (Lockdown)",
+      "coreDeviceNetwork": "Apple CoreDevice over Wi-Fi",
       "appleDaemonNetwork": "Route: Apple device service over Wi-Fi",
       "remotePairingRsd": "Route: separate RemotePairing/RSD transport"
     },

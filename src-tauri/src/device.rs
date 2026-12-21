@@ -1,3 +1,6 @@
+#[cfg(target_os = "macos")]
+pub(crate) mod coredevice;
+
 use std::{
     collections::HashSet,
     future::Future,
@@ -382,6 +385,22 @@ pub async fn list_devices(
 
     if let Some(udid) = selected_udid.as_ref() {
         known_udids.insert(udid.clone());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let known = device_infos
+            .iter()
+            .flatten()
+            .filter(|d| d.connection_type == "Network")
+            .map(|d| d.udid.clone())
+            .collect();
+        for tablet in coredevice::missing(known).await {
+            // Keep the verified CoreDevice route stable between polls even
+            // when intermittent Bonjour advertisements also reach this Mac.
+            known_udids.remove(&tablet.info.udid);
+            device_infos.push(Ok(tablet.info));
+        }
     }
 
     let mut known_pairings = Vec::new();

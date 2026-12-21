@@ -7,7 +7,7 @@ import { usePlatform } from "../PlatformContext";
 
 type ConnectionReport = {
   connected: boolean;
-  transport: "appleDaemonNetwork" | "directWifiLockdown" | "remotePairingRsd" | null;
+  transport: "appleDaemonNetwork" | "coreDeviceNetwork" | "directWifiLockdown" | "remotePairingRsd" | null;
   stage: string;
   problem: string | null;
   afcRead: boolean;
@@ -17,6 +17,9 @@ type ConnectionReport = {
 
 function ConnectionDetails({ report }: { report: ConnectionReport }) {
   const { t } = useTranslation();
+  if (report.transport === "coreDeviceNetwork" && report.connected) {
+    return <p>{t("wifi.core_device_connected")}</p>;
+  }
   return <div>
     <p>{t(report.connected ? (report.transport === "remotePairingRsd" ? "wifi.watch_connected" : "wifi.connected") : "wifi.not_connected")}</p>
     {report.transport && <p>{t(`wifi.transport.${report.transport}`)}</p>}
@@ -53,6 +56,7 @@ export function WifiRenewal({ device, signedIn, onBusy }: { device: DeviceInfo |
   const request = useRef(0);
   useEffect(() => () => { request.current += 1; }, []);
   const direct = device?.connectionType === "Network";
+  const coreDevice = direct && device.id === 0 && !device.networkAddress;
   useEffect(() => {
     request.current += 1;
     setConnection(null); setReport(null); setFailed(false); setBusy(false); setSavedWatch(false);
@@ -64,7 +68,7 @@ export function WifiRenewal({ device, signedIn, onBusy }: { device: DeviceInfo |
     <p className="settings-hint">{t("wifi.instructions")}</p>
     {!direct && <p>{t("wifi.select_direct")}</p>}
     {platform === "mac" && <label>
-      <input type="checkbox" checked={savedWatch} disabled={busy || !direct}
+      <input type="checkbox" checked={savedWatch} disabled={busy || !direct || coreDevice}
         onChange={event => setSavedWatch(event.target.checked)} />
       {t("wifi.use_saved_watch")}
     </label>}
@@ -79,7 +83,7 @@ export function WifiRenewal({ device, signedIn, onBusy }: { device: DeviceInfo |
         }
         catch { if (request.current === current) setFailed(true); }
         finally { onBusy(false); if (request.current === current) setBusy(false); }
-      }}>{t("wifi.check")}</button>
+      }}>{t(coreDevice ? "wifi.check_ipad" : "wifi.check")}</button>
       <button disabled={busy || !direct || !signedIn} onClick={async () => {
         const current = ++request.current;
         onBusy(true);

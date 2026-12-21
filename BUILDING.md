@@ -51,6 +51,13 @@ The same sources produce a macOS application; the device side uses the system
 Requirements: macOS 11 or newer, Xcode command line tools, Rust stable, Bun and
 Python 3.12.
 
+For Wi-Fi iPads missing from `usbmuxd`, WatchBridge can also use Xcode's
+`xcrun devicectl` when available. Enable **Discover devices directly over
+Wi-Fi** in the desktop app. The CLI checks paired network iPads in auto and
+Wi-Fi modes and skips that lookup for USB-only requests. The device must
+respond over a paired CoreDevice tunnel. For a CLI install on this route,
+WatchBridge rechecks the device identity before submitting the signed app.
+
 ```bash
 # Checks only: frontend, Rust unit tests, licence inventory.
 ./scripts/Build-macOS.sh

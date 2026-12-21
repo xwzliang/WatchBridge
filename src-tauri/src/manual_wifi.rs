@@ -476,6 +476,17 @@ pub(crate) async fn check_wifi_connection(
         report.problem = Some(Problem::WifiRequired);
         return Ok(report);
     };
+    #[cfg(target_os = "macos")]
+    if device.connection_type == "Network" && device.id == 0 && device.network_address.is_none() {
+        report.transport = Some("coreDeviceNetwork");
+        report.stage = Stage::InstallationProxyRead;
+        report.connected = crate::device::coredevice::check_connection(device.udid).await;
+        report.installation_proxy_read = report.connected;
+        if !report.connected {
+            report.problem = Some(Problem::NetworkDeviceUnavailable);
+        }
+        return Ok(report);
+    }
     let _ = Box::pin(route(
         false,
         || phone_services(&device, &mut report),
