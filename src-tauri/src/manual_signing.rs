@@ -8,6 +8,8 @@ use serde::Serialize;
 #[serde(rename_all = "camelCase")]
 pub enum Stage {
     CertificatePolicy,
+    #[cfg(target_os = "macos")]
+    AccountSession,
     TeamLookup,
     DeviceRegistration,
     SignApp,

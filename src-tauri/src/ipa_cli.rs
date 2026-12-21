@@ -37,7 +37,7 @@ use crate::{
     account::{account_builder, desktop_anisette},
     error::AppError,
     install_lock::{INSTALL_BUSY, InstallLease},
-    manual_install,
+    manual_install, manual_signing,
     manual_wifi::{self, CheckReport, PhoneConnection, Problem},
     renewal::{archive, live::validate_signed_bundle, target_process},
     renewal_report::RenewalReport,
@@ -750,6 +750,48 @@ fn describe_watch_connection_error(err: &SavedWatchConnectionError) -> (Blocker,
     }
 }
 
+// Only retry transient failures before registration or signing. Never replay an
+// installation or an Apple rejection, and never print raw authentication errors.
+async fn session_step<T>(
+    stage: &str,
+    mut request: impl AsyncFnMut() -> Result<T, rootcause::Report>,
+) -> Result<T, (Blocker, String)> {
+    use manual_signing::{Cause, Stage};
+
+    let mut retried = false;
+    loop {
+        let error = match request().await {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        if error.iter_reports().any(|node| {
+            node.downcast_current_context::<NoninteractiveLoginError>().is_some()
+        }) {
+            return Err((
+                Blocker::MfaRequired,
+                "Apple ID requires interactive two-factor authentication; sign in again in WatchBridge.".into(),
+            ));
+        }
+        let detail = manual_signing::classify(Stage::AccountSession, &error);
+        if !retried && detail.service_code.is_none()
+            && matches!(detail.cause, Cause::NetworkTimeout | Cause::NetworkConnection | Cause::RemoteUnavailable)
+        {
+            retried = true;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            continue;
+        }
+        let mut message = format!("{stage} failed ({:?}", detail.cause);
+        if let Some(status) = detail.http_status {
+            message.push_str(&format!(", HTTP {status}"));
+        }
+        if let Some(code) = detail.service_code {
+            message.push_str(&format!(", Apple code {code}"));
+        }
+        message.push_str(").");
+        return Err((Blocker::AccountSessionFailed, message));
+    }
+}
+
 async fn run_install(args: InstallArgs) -> InstallReport {
     if !args.app_data.is_dir() {
         return InstallReport::blocked(
@@ -914,37 +956,24 @@ async fn run_install(args: InstallArgs) -> InstallReport {
     };
 
     let session_result = tokio::time::timeout(SESSION_TIMEOUT, async {
-        let anisette = desktop_anisette("native:macos")
-            .map_err(|_| (Blocker::AccountSessionFailed, "Failed to initialize macOS Anisette.".to_string()))?;
-        let mut apple_account = account_builder(&account.to_lowercase(), anisette)
-            .build()
-            .await
-            .map_err(|_| (Blocker::AccountSessionFailed, "Failed to initialize Apple ID session.".to_string()))?;
-        let login_res = apple_account.login_noninteractive(&password).await;
+        let mut apple_account = session_step("Apple ID session setup", async || {
+            let anisette = desktop_anisette("native:macos")?;
+            account_builder(&account.to_lowercase(), anisette)
+                // Surface throttling instead of immediately replaying ten requests.
+                .err_429_retries(None)
+                .build()
+                .await
+        }).await?;
+        session_step("Saved Apple ID authentication", async || {
+            apple_account.login_noninteractive(&password).await
+        }).await?;
         drop(password);
-        if let Err(err) = login_res {
-            let is_mfa = err
-                .iter_reports()
-                .any(|node| node.downcast_current_context::<NoninteractiveLoginError>().is_some());
-            return Err(if is_mfa {
-                (
-                    Blocker::MfaRequired,
-                    "Apple ID requires interactive two-factor authentication; sign in again in WatchBridge.".to_string(),
-                )
-            } else {
-                (
-                    Blocker::AccountSessionFailed,
-                    "Non-interactive Apple ID authentication failed.".to_string(),
-                )
-            });
-        }
-        let mut dev_session = DeveloperSession::from_account(&mut apple_account)
-            .await
-            .map_err(|_| (Blocker::AccountSessionFailed, "Failed to start Apple Developer session.".to_string()))?;
-        let teams = dev_session
-            .list_teams()
-            .await
-            .map_err(|_| (Blocker::AccountSessionFailed, "Failed to list Apple Developer teams.".to_string()))?;
+        let mut dev_session = session_step("Apple Developer session", async || {
+            DeveloperSession::from_account(&mut apple_account).await
+        }).await?;
+        let teams = session_step("Apple Developer team lookup", async || {
+            dev_session.list_teams().await
+        }).await?;
         let team = if let Some(requested_team) = args.team_id.as_deref() {
             teams
                 .into_iter()
@@ -1254,6 +1283,49 @@ pub fn run(mut arguments: impl Iterator<Item = OsString>) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn http_error(status: u16) -> rootcause::Report {
+        let response = tauri::http::Response::builder().status(status).body("").unwrap();
+        rootcause::report!(reqwest::Response::from(response).error_for_status().unwrap_err()).into()
+    }
+
+    #[tokio::test]
+    async fn session_retries_only_the_transient_step_once() {
+        let mut attempts = 0;
+        let result = session_step("Developer session", async || {
+            attempts += 1;
+            if attempts == 1 { Err(http_error(503)) } else { Ok(42) }
+        }).await;
+        assert_eq!(result, Ok(42));
+        assert_eq!(attempts, 2);
+
+        let mut attempts = 0;
+        let error = session_step::<()>("Developer session", async || {
+            attempts += 1;
+            Err(http_error(502))
+        }).await.unwrap_err();
+        assert_eq!(attempts, 2);
+        assert!(error.1.contains("HTTP 502"));
+    }
+
+    #[tokio::test]
+    async fn session_never_replays_rejections_or_exposes_apple_messages() {
+        for (error, blocker, expected) in [
+            (http_error(429), Blocker::AccountSessionFailed, "HTTP 429"),
+            (http_error(403), Blocker::AccountSessionFailed, "HTTP 403"),
+            (rootcause::report!(isideload::SideloadError::AuthWithMessage(-20209, "SECRET".into())).into(),
+                Blocker::AccountSessionFailed, "Apple code -20209"),
+            (rootcause::report!(NoninteractiveLoginError).into(), Blocker::MfaRequired, "two-factor"),
+        ] {
+            let mut once = Some(error);
+            let (kind, message) = session_step::<()>("Sign-in", async || {
+                Err(once.take().expect("unexpected second request"))
+            }).await.unwrap_err();
+            assert_eq!(kind, blocker);
+            assert!(message.contains(expected));
+            assert!(!message.contains("SECRET"));
+        }
+    }
 
     fn make_device(udid: &str, name: &str, class: &str, conn: &str) -> DiscoveredDevice {
         DiscoveredDevice {
