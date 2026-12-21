@@ -47,7 +47,7 @@ export const Device = ({
     setRepairBusy(busy);
   }, []);
 
-  const listingDevices = useRef<boolean>(false);
+  const listingDevices = useRef<Promise<number> | null>(null);
   const activeSelection = useRef<number | null>(null);
   const pairingRequestId = useRef<number>(0);
   const pairingModalTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -122,10 +122,8 @@ export const Device = ({
   }, [paused, settingUpWifi, directWifi, selectedDevice]);
 
   const loadDevices = (manual: boolean) => {
-    if (listingDevices.current || activeSelection.current !== null || paused || settingUpWifi || repairActive.current) return;
-    if (!manual && document.visibilityState !== "visible") return;
-    listingDevices.current = true;
-    setLoadingDevices(true);
+    if (activeSelection.current !== null || paused || settingUpWifi || repairActive.current) return;
+    if (!manual && (listingDevices.current || document.visibilityState !== "visible")) return;
     const generation = deviceRefreshGeneration.current;
     const current = () => generation === deviceRefreshGeneration.current
       && (manual || document.visibilityState === "visible");
@@ -179,12 +177,15 @@ export const Device = ({
       return found.length;
     };
 
-    const request = scan().finally(() => {
-      listingDevices.current = false;
-      setLoadingDevices(false);
+    // A click during polling joins the active scan. Only an explicit refresh
+    // changes the controls' appearance or shows a loading toast.
+    const request = listingDevices.current ?? scan().finally(() => {
+      listingDevices.current = null;
     });
+    listingDevices.current = request;
     if (manual) {
-      toast.promise(request, {
+      setLoadingDevices(true);
+      toast.promise(request.finally(() => setLoadingDevices(false)), {
         loading: t("device.loading_devices"),
         success: count => count === 0 ? t("device.no_devices_found")
           : t(count > 1 ? "device.found_devices" : "device.found_device"),
@@ -199,11 +200,21 @@ export const Device = ({
   const refreshVisible = useEffectEvent(() => loadDevices(false));
   useEffect(() => {
     const refresh = () => refreshVisible();
-    refresh();
+    // Changing discovery settings invalidates the old results. Wait for
+    // that request to settle and scan again with the latest setting.
+    let disposed = false;
+    const pending = listingDevices.current;
+    if (pending) {
+      const rescan = () => { if (!disposed) refresh(); };
+      void pending.then(rescan, rescan);
+    } else {
+      refresh();
+    }
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
     const timer = window.setInterval(refresh, 5000);
     return () => {
+      disposed = true;
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
       window.clearInterval(timer);
