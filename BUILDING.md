@@ -33,6 +33,16 @@ phone apps. The tests do not use a physical iPhone or Apple Watch.
 GitHub Actions runs the same script (`.github/workflows/windows.yml`) and uploads
 the executable as a build artifact.
 
+## Standalone Cargo builds
+
+Run `bun run build` from the repository root before building or testing with
+Cargo. The default `custom-protocol` feature embeds the generated `dist/`
+frontend in the executable. Rebuild the frontend after UI changes.
+
+Use `bun run tauri dev` for hot reload. It disables this feature and loads
+the UI from the Vite server on port 1420. Installing that development binary
+leaves the window blank when the server is offline.
+
 ## Building on macOS
 
 The same sources produce a macOS application; the device side uses the system

@@ -7,7 +7,9 @@ edition = "2024"
 license = "MIT"
 
 [features]
-default = []
+# Embed the frontend in standalone Cargo builds. Tauri dev disables this feature.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

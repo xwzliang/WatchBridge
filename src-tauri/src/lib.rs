@@ -52,6 +52,15 @@ use crate::{
 use tauri::Manager;
 use tracing_subscriber::{Layer, Registry, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
+#[cfg(feature = "default")]
+#[test]
+fn default_build_embeds_the_frontend() {
+    let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+    let assets = context.assets();
+    assert!(assets.get(&"index.html".into()).is_some());
+    assert!(assets.iter().any(|(path, _)| path.ends_with(".js")));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
