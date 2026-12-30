@@ -295,6 +295,11 @@ impl GrandSlam {
             "User-Agent",
             HeaderValue::from_str(&client_info.user_agent)?,
         );
+        headers.insert("X-Apple-Client-App-Name", HeaderValue::from_static("Xcode"));
+        headers.insert(
+            "X-Apple-I-Client-Bundle-Id",
+            HeaderValue::from_static("com.apple.dt.Xcode"),
+        );
         headers.insert(
             "X-Xcode-Version",
             HeaderValue::from_static("27.0 (27A5218g)"),
@@ -407,6 +412,25 @@ mod tests {
         )));
         assert!(!is_stale_identity_rejection(&response_with_ec(-22421)));
         assert!(!is_stale_identity_rejection(&Dictionary::new()));
+    }
+
+    #[test]
+    fn base_headers_identify_client_app_for_grandslam() {
+        let info = AnisetteClientInfo {
+            client_info: "synthetic-client".into(),
+            user_agent: "akd/1.0".into(),
+        };
+        let headers = GrandSlam::base_headers(&info, false).unwrap();
+        assert_eq!(
+            headers.get("X-Apple-Client-App-Name").and_then(|v| v.to_str().ok()),
+            Some("Xcode")
+        );
+        assert_eq!(
+            headers.get("X-Apple-I-Client-Bundle-Id").and_then(|v| v.to_str().ok()),
+            Some("com.apple.dt.Xcode")
+        );
+        let cpd = crate::anisette::AnisetteData::for_certificate_policy_tests().get_client_provided_data();
+        assert_eq!(cpd.get("capp").and_then(plist::Value::as_string), Some("Xcode"));
     }
 
     #[test]

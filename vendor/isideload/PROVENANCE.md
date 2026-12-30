@@ -88,3 +88,13 @@ headroom permit another unpaced probe. These observations are neither TCP ACKs
 nor Watch delivery rates. Relevant background:
 https://www.rfc-editor.org/rfc/rfc5681.html and
 https://www.rfc-editor.org/rfc/rfc6298.html (smoothing only, not RTO behavior).
+
+## WatchBridge follow-up (2026-12-30)
+
+Ported upstream `nab138/isideload` commits `476ca113` and `d5c6e65d` to address
+Apple GrandSlam error -20970 ("Your account information was entered
+incorrectly") introduced around 2026-12-25 when requests omit the client app
+identity: `anisette/mod.rs` now sends `"capp": "Xcode"` in `cpd`, and
+`auth/grandslam.rs` sends `X-Apple-Client-App-Name: Xcode` and
+`X-Apple-I-Client-Bundle-Id: com.apple.dt.Xcode` on GrandSlam requests.
+Reference: https://github.com/nab138/iloader/issues/1648
