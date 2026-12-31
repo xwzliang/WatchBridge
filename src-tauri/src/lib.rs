@@ -164,6 +164,7 @@ pub fn run() {
             wifi_pairing::repair_wifi_pairing,
             wifi_pairing::cancel_wifi_pairing_repair,
             renewal_commands::renewal_setups,
+            renewal::xcode::xcode_renewals,
             renewal_commands::install_auto_renewal,
             renewal_commands::manage_renewal_app,
             renewal_commands::pause_renewal_setup,

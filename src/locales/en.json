@@ -1,4 +1,17 @@
 {
+  "xcode": {
+    "title": "Xcode Wi-Fi renewals",
+    "refresh": "Refresh",
+    "note": "These apps use Xcode on this Mac. Scheduling runs separately from WatchBridge sign-in and the controls below.",
+    "stale": "No scheduler check in the last day. Check the WatchBridge login agent.",
+    "check": "Next check",
+    "paused": "Paused",
+    "scheduled": "Scheduled",
+    "waitingForDevice": "Waiting for device",
+    "renewed": "Renewed",
+    "installing": "Installing",
+    "verifying": "Verifying"
+  },
   "wifiSetup": {
     "button": "Set up Wi-Fi",
     "hint": "Lets this computer reach the phone over Wi-Fi: turns on the phone's Wi-Fi connections setting and creates a pairing trust for Wi-Fi installs. Keep the phone unlocked and connected by USB. To undo, reset Location & Privacy on the phone.",

@@ -1,4 +1,17 @@
 {
+  "xcode": {
+    "title": "通过 Xcode 无线续签",
+    "refresh": "刷新",
+    "note": "这些应用由本机 Xcode 签名，使用独立的定时任务，无需在 WatchBridge 登录。下方的续签设置不影响这些应用。",
+    "stale": "过去一天没有定时检查记录。请检查 WatchBridge 登录代理。",
+    "check": "下次检查",
+    "paused": "已暂停",
+    "scheduled": "已安排",
+    "waitingForDevice": "等待设备连接",
+    "renewed": "已续签",
+    "installing": "正在安装",
+    "verifying": "正在验证"
+  },
   "subtitle": "侧载助手",
   "version": "版本",
   "common": {

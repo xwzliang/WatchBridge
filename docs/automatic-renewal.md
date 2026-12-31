@@ -1,5 +1,7 @@
 # Automatic renewal
 
+For local IPA renewal through the Apple account configured in Xcode, see [Xcode Wi-Fi renewal](xcode-renewal.md). It runs independently of the saved Apple ID workflow below.
+
 WatchBridge renews saved iPhone apps and their Apple Watch companions over
 Wi-Fi. Paired automatic renewal uses the macOS local device daemon, saved iPhone
 and Watch trust, and a maintenance window chosen during enrollment. Each setup

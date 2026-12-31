@@ -57,6 +57,7 @@ pub struct SavedWatchStatus {
 
 enum Operation<'a> {
     Check,
+    Lookup { id: &'a str, result: &'a mut Option<plist::Value>, profiles: &'a mut Vec<Vec<u8>> },
     Install {
         apps: &'a [Bundle],
         observer: &'a ProgressObserver<'a>,
@@ -168,7 +169,11 @@ async fn run(
             .ok()
             .and_then(|value| value.as_string().map(str::to_owned))
             .unwrap_or_else(|| "Apple Watch".into());
-        if let Operation::Install { apps, observer } = operation {
+        if let Operation::Lookup { id, result, profiles } = operation {
+            *result = lookup_service(phone, &mut lockdown, pairing, id, None).await?;
+            // Some watchOS versions may not expose the profile inventory.
+            let _ = lookup_service(phone, &mut lockdown, pairing, id, Some(profiles)).await;
+        } else if let Operation::Install { apps, observer } = operation {
             if !developer_mode {
                 bail!(SavedWatchError::DeveloperMode);
             }
@@ -196,6 +201,51 @@ async fn run(
     let status = result?;
     cleanup.context(SavedWatchStage::CloseForward)?;
     Ok(status)
+}
+
+/// Query the actual companion via the pinned Watch session, independently of
+/// the version embedded in the iPhone application.
+pub async fn lookup_saved_watch_app(
+    phone: &impl IdeviceProvider,
+    watch: &str,
+    pairing: &PairingFile,
+    id: &str,
+) -> Result<(Option<plist::Value>, Vec<Vec<u8>>), Report> {
+    let mut result = None;
+    let mut profiles = Vec::new();
+    run(phone, watch, pairing, Operation::Lookup { id, result: &mut result, profiles: &mut profiles }).await?;
+    Ok((result, profiles))
+}
+
+async fn lookup_service(
+    phone: &impl IdeviceProvider,
+    lockdown: &mut super::LockdownClient,
+    pairing: &PairingFile,
+    id: &str,
+    profiles: Option<&mut Vec<Vec<u8>>>,
+) -> Result<Option<plist::Value>, Report> {
+    use idevice::{installation_proxy::InstallationProxyClient, misagent::MisagentClient};
+    let service = if profiles.is_some() { MisagentClient::service_name() } else { InstallationProxyClient::service_name() };
+    let (port, tls) = watch_step(lockdown.start_service(service.as_ref())).await?;
+    let mut proxy = watch_step(CompanionProxy::connect(phone)).await?;
+    let forwarded = watch_step(proxy.start_forwarding_service_port(port, Some(service.as_ref()), None)).await?;
+    let result = async {
+        let mut socket = connect_forwarded_watch_port(phone, forwarded, service.as_ref()).await?;
+        if tls {
+            socket = super::bounded_operation(
+                crate::sideload::lockdown_tls::secure_paired_socket(socket, pairing)
+            ).await?;
+        }
+        if let Some(target) = profiles {
+            *target = watch_step(MisagentClient::new(socket).copy_all()).await?;
+            return Ok(None);
+        }
+        let mut proxy = InstallationProxyClient::new(socket);
+        Ok::<_, Report>(watch_step(proxy.get_apps(Some("User"), Some(vec![id.into()]))).await?.remove(id))
+    }.await;
+    let mut proxy = watch_step(CompanionProxy::connect(phone)).await?;
+    watch_step(proxy.stop_forwarding_service_port(port)).await?;
+    result
 }
 
 pub async fn check_saved_watch(

@@ -400,10 +400,15 @@ fn saved_signing_key_available(app_data: &Path) -> bool {
     crate::secure_storage::grouped_signing_key_available(&account.to_lowercase()).unwrap_or(false)
 }
 
+mod xcode;
+
 /// Returns None for ordinary desktop launches and true for a Watch ready to install.
 pub fn run(mut arguments: impl Iterator<Item = OsString>) -> Option<bool> {
     let command = arguments.next()?;
     let command = command.to_str()?;
+    if matches!(command, "--xcode-wifi-status" | "--xcode-wifi-install") {
+        return Some(xcode::run(command, arguments.collect()));
+    }
     if command == "--check-saved-signing-key" {
         let args: Vec<_> = arguments.collect();
         let available = matches!(args.as_slice(), [dir] if saved_signing_key_available(Path::new(dir)));

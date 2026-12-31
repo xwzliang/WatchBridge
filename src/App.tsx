@@ -16,6 +16,7 @@ import { Settings } from "./pages/Settings";
 import { InstallProgress, validProgress, type InstallProgressUpdate } from "./components/InstallProgress";
 import { usePlatform } from "./PlatformContext";
 import { RenewalSetups } from "./components/RenewalSetups";
+import { XcodeRenewals } from "./components/XcodeRenewals";
 import "./App.css";
 import "./WatchBridge.css";
 
@@ -194,6 +195,7 @@ export default function App() {
               appearance={appearance}
               setAppearance={setAppearance}
             />
+            {platform === "mac" && <XcodeRenewals />}
             {platform === "mac" && <section className="wb-card wb-step">
               <RenewalSetups device={device} account={account} onBusy={onRenewalBusy} />
             </section>}

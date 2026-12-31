@@ -1,0 +1,85 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    classes = {};
+    objectVersion = 56;
+    objects = {
+        000000000000000000000001 = {
+            isa = PBXProject;
+            buildConfigurationList = 000000000000000000000002;
+            compatibilityVersion = "Xcode 14.0";
+            developmentRegion = en;
+            mainGroup = 000000000000000000000003;
+            targets = (000000000000000000000004);
+        };
+        000000000000000000000002 = {
+            isa = XCConfigurationList;
+            buildConfigurations = (000000000000000000000005);
+            defaultConfigurationName = Release;
+        };
+        000000000000000000000003 = {
+            isa = PBXGroup;
+            children = (000000000000000000000006, 000000000000000000000007);
+            sourceTree = "<group>";
+        };
+        000000000000000000000004 = {
+            isa = PBXNativeTarget;
+            name = Signing;
+            productName = Signing;
+            productType = "com.apple.product-type.application";
+            productReference = 000000000000000000000006;
+            buildConfigurationList = 000000000000000000000008;
+            buildPhases = (000000000000000000000009);
+            buildRules = ();
+            dependencies = ();
+        };
+        000000000000000000000005 = {
+            isa = XCBuildConfiguration;
+            name = Release;
+            buildSettings = {
+                SDKROOT = iphoneos;
+                IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+            };
+        };
+        000000000000000000000006 = {
+            isa = PBXFileReference;
+            explicitFileType = wrapper.application;
+            path = Signing.app;
+            sourceTree = BUILT_PRODUCTS_DIR;
+        };
+        000000000000000000000007 = {
+            isa = PBXFileReference;
+            lastKnownFileType = sourcecode.c.c;
+            path = main.c;
+            sourceTree = "<group>";
+        };
+        000000000000000000000008 = {
+            isa = XCConfigurationList;
+            buildConfigurations = (00000000000000000000000A);
+            defaultConfigurationName = Release;
+        };
+        000000000000000000000009 = {
+            isa = PBXSourcesBuildPhase;
+            files = (00000000000000000000000B);
+        };
+        00000000000000000000000A = {
+            isa = XCBuildConfiguration;
+            name = Release;
+            buildSettings = {
+                PRODUCT_NAME = Signing;
+                CODE_SIGN_STYLE = Automatic;
+                CODE_SIGN_IDENTITY = "Apple Development";
+                CODE_SIGN_ENTITLEMENTS = Signing.entitlements;
+                GENERATE_INFOPLIST_FILE = YES;
+                TARGETED_DEVICE_FAMILY = "1,2";
+                CURRENT_PROJECT_VERSION = 1;
+                MARKETING_VERSION = 1.0;
+            };
+        };
+        00000000000000000000000B = {
+            isa = PBXBuildFile;
+            fileRef = 000000000000000000000007;
+        };
+    };
+    rootObject = 000000000000000000000001;
+}

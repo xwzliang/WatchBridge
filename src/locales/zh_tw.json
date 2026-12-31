@@ -1,4 +1,17 @@
 {
+  "xcode": {
+    "title": "透過 Xcode 無線續簽",
+    "refresh": "重新整理",
+    "note": "這些 App 由本機 Xcode 簽署，使用獨立排程，無需登入 WatchBridge。下方的續簽設定不影響這些 App。",
+    "stale": "過去一天沒有排程檢查記錄。請檢查 WatchBridge 登入代理程式。",
+    "check": "下次檢查",
+    "paused": "已暫停",
+    "scheduled": "已排程",
+    "waitingForDevice": "等待裝置連線",
+    "renewed": "已續簽",
+    "installing": "正在安裝",
+    "verifying": "正在驗證"
+  },
   "subtitle": "側載助手",
   "version": "版本",
   "common": {

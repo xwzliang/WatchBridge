@@ -12,6 +12,7 @@ pub mod management;
 pub mod product;
 pub mod session_diagnostic;
 pub(crate) mod startup;
+pub(crate) mod xcode;
 
 use serde::{Deserialize, Serialize};
 
