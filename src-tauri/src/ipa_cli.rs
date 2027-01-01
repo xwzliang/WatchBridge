@@ -45,6 +45,9 @@ use crate::{
     watch_setup::{self, SavedWatchConnection, SavedWatchConnectionError},
 };
 
+#[path = "ipa_cli_xcode.rs"]
+mod xcode;
+
 const APP_IDENTIFIER: &str = "io.github.xwzliang.watchbridge-local";
 const DEVICE_INSPECT_TIMEOUT: Duration = Duration::from_secs(5);
 const SIGNING_TIMEOUT: Duration = Duration::from_secs(180);
@@ -844,6 +847,13 @@ async fn run_install(args: InstallArgs) -> InstallReport {
         .iter()
         .find(|(path, _)| path.split('/').count() == 3)
         .map(|(_, id)| id.clone());
+
+    if !strip_watch
+        && let Some(original) = original_bundle_id.as_deref()
+        && let Some(report) = xcode::update(&args, original, &raw_archive_id.sha256, install_watch).await
+    {
+        return report;
+    }
 
     let account = match resolve_saved_account(&args.app_data, args.account.as_deref()) {
         Ok(account) => account,

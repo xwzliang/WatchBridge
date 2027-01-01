@@ -9,13 +9,13 @@ import os
 from pathlib import Path
 import plistlib
 import re
-import shutil
 import subprocess
 import tempfile
 import time
 import zipfile
 
-from signing import Refused, require, sign
+import updates
+from signing import Refused, info, require, sign
 
 HOME = Path.home()
 DATA = HOME / "Library/Application Support/io.github.xwzliang.watchbridge-local"
@@ -36,14 +36,6 @@ def save(path, value):
 
 def read(path):
     return json.loads(path.read_bytes())
-
-
-def digest(path):
-    with path.open("rb") as stream:
-        h = hashlib.sha256()
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            h.update(block)
-        return h.hexdigest()
 
 
 def device(job, *installation):
@@ -127,17 +119,8 @@ def enroll(args, path):
     require(
         not path.exists() or args.replace, "Enrollment exists. Use --replace to explicitly rebind it"
     )
-    sha = digest(args.ipa)
-    with zipfile.ZipFile(args.ipa) as archive:
-        roots = [p for p in archive.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info.plist", p)]
-        require(len(roots) == 1, "Expected one app in the IPA")
-        info = plistlib.loads(archive.read(roots[0]))
-    original = info["CFBundleIdentifier"]
-    app = {
-        "bundleIdentifier": original if args.native else original + "." + args.team,
-        "bundleVersion": info["CFBundleVersion"],
-        "version": info["CFBundleShortVersionString"],
-    }
+    sha = updates.digest(args.ipa)
+    app = updates.ipa_app(args.ipa, "" if args.native else "." + args.team)
     job = dict(
         name=args.name,
         phone=args.device,
@@ -159,14 +142,7 @@ def enroll(args, path):
     require(args.plezy or not args.defer, "Deferred enrollment needs a device-specific Plezy receipt")
     if not args.defer:
         observe(job, device(job))
-    archive = ROOT / (sha + ".ipa")
-    if not archive.exists():
-        with tempfile.NamedTemporaryFile(dir=ROOT, delete=False) as output, args.ipa.open(
-            "rb"
-        ) as source:
-            shutil.copyfileobj(source, output)
-        os.replace(output.name, archive)
-    require(digest(archive) == sha, "Retained archive differs")
+    updates.retain(ROOT, args.ipa, sha)
     save(path, job)
     return job
 
@@ -183,8 +159,9 @@ def verify(job, path):
     # Reconciliation is read-only even after a crash or timeout. Never
     # automatically replay a possibly submitted install.
     report = device(job)
-    check_app(job, report, after=True)
     pending = job["pending"]
+    candidate = pending.get("update", {})
+    check_app(dict(job, **candidate), report, after=True)
     require(
         pending["confirmed"], "Installation was interrupted. Review both devices before re-enrolling"
     )
@@ -199,17 +176,21 @@ def verify(job, path):
         receipt = receipt_path(job["phone"])
         old = read(receipt)
         require(
-            old["sha256"] == job["sha256"] and old["app"] in (job["app"], report["app"]),
+            (old["sha256"] == job["sha256"] and old["app"] == job["app"])
+            or (old["sha256"] == candidate.get("sha256", job["sha256"]) and old["app"] == report["app"]),
             "Plezy receipt changed during renewal",
         )
         save(
             receipt,
             dict(
-                sha256=job["sha256"],
+                sha256=candidate.get("sha256", job["sha256"]),
                 app=report["app"],
                 profileExpiry=pending["profiles"][job["app"]["bundleIdentifier"]]["expires"],
             ),
         )
+    if candidate:
+        job["lastUpdate"] = int(time.time())
+    job.update(candidate)
     job.update(
         app=report["app"],
         watchApp=report.get("watch"),
@@ -227,14 +208,98 @@ def verify(job, path):
     save(path, job)
 
 
-def process(job, path, action):
+def follow(job, path, report):
+    """Only rebind a changed installation after checking the device and the local source."""
+    if report["app"] == job["app"] or not job["app"].get("url"):
+        return False
+    if report["app"].get("url") == job["app"]["url"]:
+        return False
+    receipt = read(receipt_path(job["phone"])) if job["plezy"] else None
+    sha = updates.match_archive(HOME, ROOT, job, report, receipt)
+    next_job = dict(job, app=report["app"], watchApp=None, sha256=sha)
+    observe(next_job, report)
+    # Keep an earlier certificate check if still in the future. A newly
+    # installed weekly profile can also move an annual deadline forward.
+    if job["nextCheck"] > time.time():
+        next_job["nextCheck"] = min(next_job["nextCheck"], job["nextCheck"])
+    for field in ("certificateExpiry", "lastRenewed", "readBack", "notified"):
+        next_job.pop(field, None)
+    next_job["lastUpdate"] = int(time.time())
+    save(path, next_job)
+    job.clear()
+    job.update(next_job)
+    return True
+
+
+def plezy_receipt(job):
+    path = receipt_path(job["phone"])
+    if path.exists():
+        return read(path)
+    # setup may remove its receipt if devicectl lost contact just after
+    # WatchBridge confirmed an install. Only recover that exact installation.
+    require(job.get("lastRenewed") and job.get("readBack"), "Plezy install receipt missing")
+    report = device(job)
+    check_app(job, report)
+    require(not path.exists(), "Plezy receipt changed during verification")
+    receipt = dict(
+        sha256=job["sha256"],
+        app=job["app"],
+        profileExpiry=job["profiles"][job["app"]["bundleIdentifier"]]["expires"],
+    )
+    save(path, receipt)
+    return receipt
+
+
+def check_updates(job, path, now):
+    # Read only on the devices. A downloaded IPA alone is never an install.
+    if job["plezy"]:
+        receipt = plezy_receipt(job)
+        if receipt["app"] == job["app"]:
+            require(
+                receipt["sha256"] == job["sha256"], "Plezy receipt changed without a new installation"
+            )
+            return
+    elif job.get("watch"):
+        if now < job.get("inventoryAfter", 0):
+            return
+    else:
+        return
+    try:
+        report = device(job)
+    except Refused as error:
+        if str(error) in {
+            "phoneUnavailable",
+            "watchUnavailable",
+            "watchInventoryUnavailable",
+            "phoneLockedOrUnavailable",
+            "inventoryUnavailable",
+            "busy",
+            "timeout",
+        }:
+            return
+        raise
+    if not follow(job, path, report):
+        check_app(job, report)
+        if job["plezy"]:
+            require(receipt["app"] == report["app"], "Waiting for the matching Plezy device receipt")
+        if job.get("watch"):
+            job["inventoryAfter"] = now + 6 * 3600
+            save(path, job)
+
+
+def process(job, path, action, update=None):
     now = int(time.time())
     if action == "status":
         return
     scheduled = action == "scheduled"
-    if scheduled and (path.with_suffix(".paused").exists() or now < job["nextCheck"]):
+    if scheduled and path.with_suffix(".paused").exists():
+        return
+    if scheduled and now < job["nextCheck"]:
+        if "pending" not in job:
+            check_updates(job, path, now)
         return
     if "pending" in job:
+        require(action != "update", "Resolve the previous transfer before updating")
         require(
             job["pending"]["confirmed"],
             "Installation interrupted. Review both devices before re-enrolling",
@@ -251,6 +316,8 @@ def process(job, path, action):
         if scheduled and job["status"] == "waitingForDevice" and str(error) == "phoneUnavailable":
             return
         raise
+    if follow(job, path, report) and scheduled:
+        return
     check_app(job, report)
     if not job.get("profiles"):
         observe(job, report)
@@ -258,17 +325,34 @@ def process(job, path, action):
         if scheduled and now < job["nextCheck"]:
             return
     if job["plezy"]:
-        receipt = read(receipt_path(job["phone"]))
+        receipt = plezy_receipt(job)
         require(
             receipt["sha256"] == job["sha256"] and receipt["app"] == report["app"],
             "Plezy install receipt changed. Re-enroll the new release",
         )
-    ipa = ROOT / (job["sha256"] + ".ipa")
+    candidate = {}
+    if update:
+        require(
+            update.device == job["phone"] and update.paired == (job.get("watch") or "-"),
+            "Enrollment changed",
+        )
+        require(
+            job["app"]["bundleIdentifier"] == update.identifier + "." + job["team"],
+            "Wrong update target",
+        )
+        ipa = updates.retain(ROOT, update.ipa, update.expected_sha)
+        expected = updates.ipa_app(ipa, "." + job["team"])
+        require(
+            expected["bundleIdentifier"] == job["app"]["bundleIdentifier"], "Update bundle ID changed"
+        )
+        candidate = dict(sha256=update.expected_sha, app=expected)
+    else:
+        ipa = ROOT / (job["sha256"] + ".ipa")
     through = max(
         d["expires"] for d in list(job["profiles"].values()) + list(report["profiles"].values()) if d
     )
     with tempfile.TemporaryDirectory(dir=ROOT) as folder:
-        app, dates, certificate = sign(ipa, job, Path(folder), through)
+        app, dates, certificate = sign(ipa, dict(job, **candidate), Path(folder), through)
         require(
             certificate > now + 30 * DAY,
             "Xcode selected an expiring certificate. Check Manage Certificates in Xcode",
@@ -293,6 +377,7 @@ def process(job, path, action):
         job.update(
             status="installing",
             pending={
+                "update": candidate,
                 "profiles": dates,
                 "certificateExpiry": certificate,
                 "confirmed": False,
@@ -301,7 +386,12 @@ def process(job, path, action):
         )
         save(path, job)
         try:
-            result = device(job, job["team"], ipa, app, job["app"]["url"])
+            previous = (
+                [job["app"]["bundleVersion"], (job.get("watchApp") or {}).get("url", "-")]
+                if update or job.get("watchApp")
+                else []
+            )
+            result = device(job, job["team"], ipa, app, job["app"]["url"], *previous)
         except Refused as error:
             # Only these explicit CLI failures precede the first install_app call.
             # Timeouts and unconfirmed transfers must keep the durable checkpoint.
@@ -350,7 +440,7 @@ def schedule(enable):
     # The login agent must not execute the live Git checkout.
     installed = ROOT / "agent"
     installed.mkdir(exist_ok=True)
-    for name in ("signing.py", "renew.py", "Signing.pbxproj"):
+    for name in ("signing.py", "updates.py", "renew.py", "Signing.pbxproj"):
         source = Path(__file__).resolve().with_name(name)
         if source != installed / name:
             with tempfile.NamedTemporaryFile(dir=installed, delete=False) as out:
@@ -400,12 +490,19 @@ def main():
     sub = parser.add_subparsers(dest="action", required=True)
     for name in ("enable", "disable", "scheduled", "status"):
         sub.add_parser(name)
-    for action in ("enroll", "renew-now", "test-sign"):
+    native = sub.add_parser("install-native")
+    native.add_argument("--app", type=Path, required=True)
+    native.add_argument("--device", required=True)
+    for action in ("enroll", "renew-now", "test-sign", "update"):
         item = sub.add_parser(action)
         item.add_argument(
             "name",
             type=lambda s: s if re.fullmatch(r"[a-zA-Z0-9_-]+", s) else parser.error("Invalid name"),
         )
+        if action == "update":
+            item.add_argument("--ipa", type=Path, required=True)
+            for flag in ("expected-sha", "device", "identifier", "paired"):
+                item.add_argument("--" + flag, required=True)
         if action == "enroll":
             item.add_argument("--ipa", type=Path, required=True)
             item.add_argument("--team", required=True)
@@ -426,6 +523,47 @@ def main():
             schedule(args.action == "enable")
             return 0
         paths = [ROOT / (args.name + ".json")] if hasattr(args, "name") else sorted(ROOT.glob("*.json"))
+        if args.action == "install-native":
+            bid = info(args.app)["CFBundleIdentifier"]
+            targets = [(path, read(path)) for path in paths]
+            selected = [
+                (path, job)
+                for path, job in targets
+                if job["phone"] == args.device and job["app"]["bundleIdentifier"] == bid
+            ]
+            if not selected:
+                subprocess.run(
+                    [
+                        "/usr/bin/xcrun",
+                        "devicectl",
+                        "device",
+                        "install",
+                        "app",
+                        "--device",
+                        args.device,
+                        args.app,
+                    ],
+                    check=True,
+                )
+                return 0
+            require(len(selected) == 1, "Ambiguous native enrollment")
+            path, job = selected[0]
+            require("pending" not in job, "Resolve pending installation first")
+            try:
+                installation = updates.native_install(ROOT, job, args.app)
+            except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
+                raise Refused("Native install unconfirmed. Check the device before retrying") from error
+            job.update(installation)
+            for key in ("error", "readBack", "notified", "lastRenewed"):
+                job.pop(key, None)
+            job.update(
+                status="scheduled",
+                lastUpdate=int(time.time()),
+                nextCheck=due(job["profiles"], job["certificateExpiry"]),
+            )
+            save(path, job)
+            show(job)
+            return 0
         # Give the paired job priority inside its short upload window.
         if args.action == "scheduled":
 
@@ -449,8 +587,20 @@ def main():
                 failed = True
                 continue
             try:
-                process(job, path, args.action)
-                if args.action != "scheduled":
+                process(job, path, args.action, args if args.action == "update" else None)
+                if args.action == "update":
+                    bid = job["app"]["bundleIdentifier"]
+                    print(
+                        json.dumps(
+                            dict(
+                                installed=True,
+                                transport=job["transport"],
+                                profileExpiry=job["profiles"][bid]["expires"],
+                                watchExpiry=job["profiles"].get(bid + ".watchkitapp", {}).get("expires"),
+                            )
+                        )
+                    )
+                elif args.action != "scheduled":
                     show(job)
             except (
                 Refused,
@@ -465,10 +615,15 @@ def main():
             ) as e:
                 failed = True
                 message = str(e) if isinstance(e, Refused) else type(e).__name__
-                print(path.stem, message, flush=True)
+                if args.action == "update":
+                    print(json.dumps(dict(installed=False, error=message)))
+                else:
+                    print(path.stem, message, flush=True)
                 if args.action in ("scheduled", "renew-now") or "pending" in job:
                     now = int(time.time())
-                    job.update(error=message, nextCheck=now + (300 if job.get("watch") else 3600))
+                    job["error"] = message
+                    if "pending" in job or now >= job["nextCheck"]:
+                        job["nextCheck"] = now + (300 if job.get("watch") else 3600)
                     if now - job.get("notified", 0) >= DAY:
                         job["notified"] = now
                         save(path, job)

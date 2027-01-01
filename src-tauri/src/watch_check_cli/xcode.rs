@@ -144,17 +144,20 @@ async fn execute(install: bool, args: &[OsString]) -> Result<Value> {
     crate::secure_storage::configure_vault(data, false);
     let prepared = match (install, rest) {
         (false, []) => None,
-        (true, [team, ipa, app, url]) => Some((
-            prepare(
-                Path::new(app),
-                Path::new(ipa),
-                team.to_str().ok_or("invalidTeam")?,
-                phone_id,
-                watch_id,
-                id,
-            )?,
-            url.to_str().ok_or("invalidURL")?,
-        )),
+        (true, [team, ipa, app, url, extra @ ..]) if extra.is_empty() || extra.len() == 2 => {
+            Some((
+                prepare(
+                    Path::new(app),
+                    Path::new(ipa),
+                    team.to_str().ok_or("invalidTeam")?,
+                    phone_id,
+                    watch_id,
+                    id,
+                )?,
+                url.to_str().ok_or("invalidURL")?,
+                extra,
+            ))
+        }
         _ => return Err("invalidArguments"),
     };
     let (phone, pairing) = if let Some(watch) = watch_id {
@@ -183,16 +186,26 @@ async fn execute(install: bool, args: &[OsString]) -> Result<Value> {
         result["watch"] = summary(&companion.ok_or("watchAppMissing")?)?;
         result["profiles"][&child] = latest(&profiles, &child);
     }
-    if let Some(((_scratch, bundle), url)) = prepared {
+    if let Some(((_scratch, bundle), url, extra)) = prepared {
         let build = bundle
             .app_info
             .get("CFBundleVersion")
             .and_then(plist::Value::as_string)
             .ok_or("invalidBuild")?;
+        // Explicit updates pin the previous build and both containers.
+        // Unattended installs still require an unchanged build.
+        let previous = extra
+            .first()
+            .map(|v| v.to_str().ok_or("invalidBuild"))
+            .transpose()?
+            .unwrap_or(build);
         if app["url"] != url
-            || app["bundleVersion"] != build
+            || app["bundleVersion"] != previous
             || (pairing.is_some()
-                && (result["watch"]["bundleVersion"] != build
+                && (result["watch"]["bundleVersion"] != previous
+                    || extra
+                        .get(1)
+                        .is_some_and(|url| url.to_str() != result["watch"]["url"].as_str())
                     || embedded_companion(&bundle)
                         .and_then(|b| b.app_info.get("CFBundleVersion"))
                         .and_then(plist::Value::as_string)
